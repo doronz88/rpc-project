@@ -95,10 +95,10 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
         return await self.get_progname()
 
     @abc.abstractmethod
-    async def get_uname(self) -> Container:
+    async def get_uname(self) -> Any:
         """get the utsname struct from remote"""
 
-    async def uname(self) -> Container:
+    async def uname(self) -> Any:
         """get the utsname struct from remote"""
         return await self.get_uname()
 
@@ -220,21 +220,21 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
 
     async def get_dummy_block(self) -> SymbolT_co:
         """Get an address for a stub block containing nothing"""
-        block_size = block_literal.sizeof()
-        desc_size = block_descriptor.sizeof()
+        block_size = block_literal.SIZE
+        desc_size = block_descriptor.SIZE
 
         descriptor = await self.symbols.malloc(desc_size)
-        await descriptor.poke(block_descriptor.build({"reserved": 0, "size": block_size}))
+        await descriptor.poke(block_descriptor(reserved=0, size=block_size).build())
 
         block = await self.symbols.malloc(block_size)
         await block.poke(
-            block_literal.build({
-                "isa": await self.symbols._NSConcreteGlobalBlock.resolve(),
-                "flags": BLOCK_IS_GLOBAL,
-                "reserved": 0,
-                "invoke": await self.symbols.getpid.resolve(),
-                "descriptor": descriptor,
-            }),
+            block_literal(
+                isa=await self.symbols._NSConcreteGlobalBlock.resolve(),
+                flags=BLOCK_IS_GLOBAL,
+                reserved=0,
+                invoke=await self.symbols.getpid.resolve(),
+                descriptor=descriptor,
+            ).build(),
         )
 
         return block
@@ -613,7 +613,7 @@ async def progname(self) -> str:
 ### get_uname
 
 ```
-get_uname() -> Container
+get_uname() -> Any
 ```
 
 get the utsname struct from remote
@@ -622,14 +622,14 @@ Source code in `src/rpcclient/rpcclient/core/client.py`
 
 ```
 @abc.abstractmethod
-async def get_uname(self) -> Container:
+async def get_uname(self) -> Any:
     """get the utsname struct from remote"""
 ```
 
 ### uname
 
 ```
-uname() -> Container
+uname() -> Any
 ```
 
 get the utsname struct from remote
@@ -637,7 +637,7 @@ get the utsname struct from remote
 Source code in `src/rpcclient/rpcclient/core/client.py`
 
 ```
-async def uname(self) -> Container:
+async def uname(self) -> Any:
     """get the utsname struct from remote"""
     return await self.get_uname()
 ```
@@ -841,21 +841,21 @@ Source code in `src/rpcclient/rpcclient/core/client.py`
 ```
 async def get_dummy_block(self) -> SymbolT_co:
     """Get an address for a stub block containing nothing"""
-    block_size = block_literal.sizeof()
-    desc_size = block_descriptor.sizeof()
+    block_size = block_literal.SIZE
+    desc_size = block_descriptor.SIZE
 
     descriptor = await self.symbols.malloc(desc_size)
-    await descriptor.poke(block_descriptor.build({"reserved": 0, "size": block_size}))
+    await descriptor.poke(block_descriptor(reserved=0, size=block_size).build())
 
     block = await self.symbols.malloc(block_size)
     await block.poke(
-        block_literal.build({
-            "isa": await self.symbols._NSConcreteGlobalBlock.resolve(),
-            "flags": BLOCK_IS_GLOBAL,
-            "reserved": 0,
-            "invoke": await self.symbols.getpid.resolve(),
-            "descriptor": descriptor,
-        }),
+        block_literal(
+            isa=await self.symbols._NSConcreteGlobalBlock.resolve(),
+            flags=BLOCK_IS_GLOBAL,
+            reserved=0,
+            invoke=await self.symbols.getpid.resolve(),
+            descriptor=descriptor,
+        ).build(),
     )
 
     return block
@@ -1419,8 +1419,9 @@ class File(Allocated[ClientT_co]):
     def __repr__(self):
         return f"<{self.__class__.__name__} FD:{self.fd}>"
 
-    async def parse(self, struct: "Construct[ParsedType, Any]") -> "ParsedType":
-        return struct.parse(await self.read(struct.sizeof()))
+    async def parse(self, struct: type[RecordT]) -> RecordT:
+        """Read a fixed-size record from the file."""
+        return struct.parse(await self.read(struct.SIZE))
 ```
 
 #### seek
@@ -1591,6 +1592,22 @@ async def fcntl(self, cmd: int, arg: "int | Symbol" = 0) -> int:
     if err < 0:
         await self._client.raise_errno_exception(f"fcntl({cmd}) failed for fd: {self.fd}")
     return err
+```
+
+#### parse
+
+```
+parse(struct: type[RecordT]) -> RecordT
+```
+
+Read a fixed-size record from the file.
+
+Source code in `src/rpcclient/rpcclient/core/subsystems/fs.py`
+
+```
+async def parse(self, struct: type[RecordT]) -> RecordT:
+    """Read a fixed-size record from the file."""
+    return struct.parse(await self.read(struct.SIZE))
 ```
 
 ### RemotePath
@@ -3005,13 +3022,14 @@ class Socket(Allocated[ClientT_co]):
             await self._client.raise_errno_exception(f"setsockopt() failed: {await self._client.get_last_error()}")
 
     async def setbufsize(self, size: int) -> None:
-        await self.setsockopt(SOL_SOCKET, SO_SNDBUF, uint32_t.build(size))
-        await self.setsockopt(SOL_SOCKET, SO_RCVBUF, uint32_t.build(size))
+        await self.setsockopt(SOL_SOCKET, SO_SNDBUF, struct.pack("<I", size))
+        await self.setsockopt(SOL_SOCKET, SO_RCVBUF, struct.pack("<I", size))
 
     async def settimeout(self, seconds: int) -> None:
         self._timeout = seconds
-        await self.setsockopt(SOL_SOCKET, SO_RCVTIMEO, timeval.build({"tv_sec": seconds, "tv_usec": 0}))
-        await self.setsockopt(SOL_SOCKET, SO_SNDTIMEO, timeval.build({"tv_sec": seconds, "tv_usec": 0}))
+        timeout = timeval(tv_sec=seconds, tv_usec=0).build()
+        await self.setsockopt(SOL_SOCKET, SO_RCVTIMEO, timeout)
+        await self.setsockopt(SOL_SOCKET, SO_SNDTIMEO, timeout)
 
     async def gettimeout(self) -> int | None:
         return self._timeout
@@ -3190,9 +3208,9 @@ class Network(ClientBound[ClientT_co]):
         family = AF_INET6 if ":" in address else AF_INET
         sockfd = await self.socket(family=family, socktype=SOCK_STREAM, proto=0)
         if family == AF_INET:
-            servaddr = sockaddr_in.build({"sin_addr": pysock.inet_pton(family, address), "sin_port": port})
+            servaddr = sockaddr_in(sin_addr=pysock.inet_pton(family, address), sin_port=port).build()
         else:
-            servaddr = sockaddr_in6.build({"sin6_addr": pysock.inet_pton(family, address), "sin6_port": port})
+            servaddr = sockaddr_in6(sin6_addr=pysock.inet_pton(family, address), sin6_port=port).build()
         await self._client.set_errno(0)
         error = (await self._client.symbols.connect(sockfd, servaddr, len(servaddr))).c_int64
         if error == -1:
@@ -3203,7 +3221,7 @@ class Network(ClientBound[ClientT_co]):
     async def unix_connect(self, filename: str) -> Socket:
         """make target connect to given unix path and get socket object"""
         sockfd = await self.socket(family=AF_UNIX, socktype=SOCK_STREAM, proto=0)
-        servaddr = sockaddr_un.build({"sun_path": filename})
+        servaddr = sockaddr_un(sun_path=filename).build()
         await self._client.set_errno(0)
         error = (await self._client.symbols.connect(sockfd, servaddr, len(servaddr))).c_int64
         if error == -1:
@@ -3218,22 +3236,23 @@ class Network(ClientBound[ClientT_co]):
         result = await self._client.symbols.gethostbyname(name)
         if result == 0:
             return None
-        result = await parse_hostent(self._client, result)
-        p_aliases = result.h_aliases
+        result = await result.parse(hostent)
+        p_aliases = self._client.symbol(result.h_aliases)
 
         i = 0
         while alias := await p_aliases.getindex(i):
             aliases.append(await alias.peek_str())
             i += 1
 
-        addr_list = result.h_addr_list
+        addr_list = self._client.symbol(result.h_addr_list)
 
         i = 0
         while addr := await addr_list.getindex(i):
             addresses.append(pysock.inet_ntoa(await addr.peek(4)))
             i += 1
 
-        return Hostentry(name=result.h_name, aliases=aliases, addresses=addresses)
+        name = await self._client.symbol(result.h_name).peek_str()
+        return Hostentry(name=name, aliases=aliases, addresses=addresses)
 
     async def interfaces(self) -> list[Interface]:
         """get current interfaces"""
@@ -3242,22 +3261,22 @@ class Network(ClientBound[ClientT_co]):
             if (await self._client.symbols.getifaddrs(addresses)).c_int64 < 0:
                 await self._client.raise_errno_exception("getifaddrs failed")
 
-            current = await parse_ifaddrs(self._client, await addresses.getindex(0))
-
+            symbol = self._client.symbol
+            current = await addresses.getindex(0)
             while current:
-                family = (await current.ifa_addr.parse(sockaddr)).sa_family if current.ifa_addr else None
+                entry = await current.parse(ifaddrs)
+                family = (await symbol(entry.ifa_addr).parse(sockaddr)).sa_family if entry.ifa_addr else None
 
                 if family == AF_INET:
-                    address = pysock.inet_ntoa((await current.ifa_addr.parse(sockaddr_in)).sin_addr)
-                    netmask = pysock.inet_ntoa((await current.ifa_netmask.parse(sockaddr_in)).sin_addr)
+                    address = pysock.inet_ntoa((await symbol(entry.ifa_addr).parse(sockaddr_in)).sin_addr)
+                    netmask = pysock.inet_ntoa((await symbol(entry.ifa_netmask).parse(sockaddr_in)).sin_addr)
                     broadcast = None
-                    if current.ifa_dstaddr:
-                        broadcast = pysock.inet_ntoa((await current.ifa_dstaddr.parse(sockaddr_in)).sin_addr)
-                    results.append(
-                        Interface(name=current.ifa_name, address=address, netmask=netmask, broadcast=broadcast)
-                    )
+                    if entry.ifa_dstaddr:
+                        broadcast = pysock.inet_ntoa((await symbol(entry.ifa_dstaddr).parse(sockaddr_in)).sin_addr)
+                    name = await symbol(entry.ifa_name).peek_str()
+                    results.append(Interface(name=name, address=address, netmask=netmask, broadcast=broadcast))
 
-                current = current.ifa_next
+                current = symbol(entry.ifa_next)
 
             await self._client.symbols.freeifaddrs(await addresses.getindex(0))
         return results
@@ -3298,9 +3317,9 @@ async def tcp_connect(self, address: str, port: int) -> Socket:
     family = AF_INET6 if ":" in address else AF_INET
     sockfd = await self.socket(family=family, socktype=SOCK_STREAM, proto=0)
     if family == AF_INET:
-        servaddr = sockaddr_in.build({"sin_addr": pysock.inet_pton(family, address), "sin_port": port})
+        servaddr = sockaddr_in(sin_addr=pysock.inet_pton(family, address), sin_port=port).build()
     else:
-        servaddr = sockaddr_in6.build({"sin6_addr": pysock.inet_pton(family, address), "sin6_port": port})
+        servaddr = sockaddr_in6(sin6_addr=pysock.inet_pton(family, address), sin6_port=port).build()
     await self._client.set_errno(0)
     error = (await self._client.symbols.connect(sockfd, servaddr, len(servaddr))).c_int64
     if error == -1:
@@ -3323,7 +3342,7 @@ Source code in `src/rpcclient/rpcclient/core/subsystems/network.py`
 async def unix_connect(self, filename: str) -> Socket:
     """make target connect to given unix path and get socket object"""
     sockfd = await self.socket(family=AF_UNIX, socktype=SOCK_STREAM, proto=0)
-    servaddr = sockaddr_un.build({"sun_path": filename})
+    servaddr = sockaddr_un(sun_path=filename).build()
     await self._client.set_errno(0)
     error = (await self._client.symbols.connect(sockfd, servaddr, len(servaddr))).c_int64
     if error == -1:
@@ -3350,22 +3369,23 @@ async def gethostbyname(self, name: str) -> Hostentry | None:
     result = await self._client.symbols.gethostbyname(name)
     if result == 0:
         return None
-    result = await parse_hostent(self._client, result)
-    p_aliases = result.h_aliases
+    result = await result.parse(hostent)
+    p_aliases = self._client.symbol(result.h_aliases)
 
     i = 0
     while alias := await p_aliases.getindex(i):
         aliases.append(await alias.peek_str())
         i += 1
 
-    addr_list = result.h_addr_list
+    addr_list = self._client.symbol(result.h_addr_list)
 
     i = 0
     while addr := await addr_list.getindex(i):
         addresses.append(pysock.inet_ntoa(await addr.peek(4)))
         i += 1
 
-    return Hostentry(name=result.h_name, aliases=aliases, addresses=addresses)
+    name = await self._client.symbol(result.h_name).peek_str()
+    return Hostentry(name=name, aliases=aliases, addresses=addresses)
 ```
 
 #### interfaces
@@ -3386,22 +3406,22 @@ async def interfaces(self) -> list[Interface]:
         if (await self._client.symbols.getifaddrs(addresses)).c_int64 < 0:
             await self._client.raise_errno_exception("getifaddrs failed")
 
-        current = await parse_ifaddrs(self._client, await addresses.getindex(0))
-
+        symbol = self._client.symbol
+        current = await addresses.getindex(0)
         while current:
-            family = (await current.ifa_addr.parse(sockaddr)).sa_family if current.ifa_addr else None
+            entry = await current.parse(ifaddrs)
+            family = (await symbol(entry.ifa_addr).parse(sockaddr)).sa_family if entry.ifa_addr else None
 
             if family == AF_INET:
-                address = pysock.inet_ntoa((await current.ifa_addr.parse(sockaddr_in)).sin_addr)
-                netmask = pysock.inet_ntoa((await current.ifa_netmask.parse(sockaddr_in)).sin_addr)
+                address = pysock.inet_ntoa((await symbol(entry.ifa_addr).parse(sockaddr_in)).sin_addr)
+                netmask = pysock.inet_ntoa((await symbol(entry.ifa_netmask).parse(sockaddr_in)).sin_addr)
                 broadcast = None
-                if current.ifa_dstaddr:
-                    broadcast = pysock.inet_ntoa((await current.ifa_dstaddr.parse(sockaddr_in)).sin_addr)
-                results.append(
-                    Interface(name=current.ifa_name, address=address, netmask=netmask, broadcast=broadcast)
-                )
+                if entry.ifa_dstaddr:
+                    broadcast = pysock.inet_ntoa((await symbol(entry.ifa_dstaddr).parse(sockaddr_in)).sin_addr)
+                name = await symbol(entry.ifa_name).peek_str()
+                results.append(Interface(name=name, address=address, netmask=netmask, broadcast=broadcast))
 
-            current = current.ifa_next
+            current = symbol(entry.ifa_next)
 
         await self._client.symbols.freeifaddrs(await addresses.getindex(0))
     return results
@@ -3776,9 +3796,9 @@ class AbstractSymbol(int, abc.ABC):
         return ctypes.c_bool(self).value
 
     @abc.abstractmethod
-    async def get_dl_info(self) -> "Container": ...
+    async def get_dl_info(self) -> Dl_info: ...
 
-    async def dl_info(self) -> "Container":
+    async def dl_info(self) -> Dl_info:
         return await self.get_dl_info()
 
     async def name(self) -> str:
@@ -3814,8 +3834,9 @@ class AbstractSymbol(int, abc.ABC):
             "item assignment can't be awaited; use `await sym.setindex(index, value)` instead of `sym[index] = value`"
         )
 
-    async def parse(self, struct: "Construct[ParsedType, Any]") -> "ParsedType":
-        return struct.parse(await self.peek(struct.sizeof()))
+    async def parse(self, struct: type[RecordT]) -> RecordT:
+        """Parse a fixed-size record from this address."""
+        return struct.parse(await self.peek(struct.SIZE))
 
     def __add__(self, other) -> Self:
         try:
@@ -4087,6 +4108,22 @@ async def disass(self, size=40) -> list[CsInsn]:
     return list(cs.disasm(await self.peek(size), self))
 ```
 
+#### parse
+
+```
+parse(struct: type[RecordT]) -> RecordT
+```
+
+Parse a fixed-size record from this address.
+
+Source code in `src/rpcclient/rpcclient/core/symbol.py`
+
+```
+async def parse(self, struct: type[RecordT]) -> RecordT:
+    """Parse a fixed-size record from this address."""
+    return struct.parse(await self.peek(struct.SIZE))
+```
+
 ### Symbol
 
 Bases: `AbstractSymbol`
@@ -4144,13 +4181,11 @@ class Symbol(AbstractSymbol):
     def arch(self) -> object:
         return self._client.arch
 
-    async def get_dl_info(self) -> "Container":
-        dl_info = Dl_info(self._client)
-        sizeof = dl_info.sizeof()
-        async with self._client.safe_malloc(sizeof) as info:
+    async def get_dl_info(self) -> Dl_info:
+        async with self._client.safe_malloc(DL_INFO_SIZE) as info:
             if await self._client.symbols.dladdr(self, info) == 0:
                 await self._client.raise_errno_exception(f"failed to extract info for: {self}")
-            return dl_info.parse(await info.read(sizeof))
+            return await parse_dl_info(self._client, await info.peek(DL_INFO_SIZE))
 
     @property
     def endianness(self) -> str:
@@ -4335,8 +4370,8 @@ class CaptureFD(Allocated["CoreClient[SymbolT_co]"], Generic[SymbolT_co]):
             async with self._client.safe_malloc(READ_SIZE) as buff:
                 read = READ_SIZE
                 while read == READ_SIZE:
-                    async with self._client.safe_malloc(pollfd.sizeof()) as pfds:
-                        await pfds.poke(pollfd.build({"fd": self._socket_pair[1], "events": POLLIN, "revents": 0}))
+                    async with self._client.safe_malloc(pollfd.SIZE) as pfds:
+                        await pfds.poke(pollfd(fd=self._socket_pair[1], events=POLLIN, revents=0).build())
                         if await self._client.symbols.poll(pfds, 1, 0) != 1:
                             return data
                     read = (await self._client.symbols.read(self._socket_pair[1], buff, READ_SIZE)).c_int32
@@ -4364,8 +4399,8 @@ async def read(self) -> bytes:
         async with self._client.safe_malloc(READ_SIZE) as buff:
             read = READ_SIZE
             while read == READ_SIZE:
-                async with self._client.safe_malloc(pollfd.sizeof()) as pfds:
-                    await pfds.poke(pollfd.build({"fd": self._socket_pair[1], "events": POLLIN, "revents": 0}))
+                async with self._client.safe_malloc(pollfd.SIZE) as pfds:
+                    await pfds.poke(pollfd(fd=self._socket_pair[1], events=POLLIN, revents=0).build())
                     if await self._client.symbols.poll(pfds, 1, 0) != 1:
                         return data
                 read = (await self._client.symbols.read(self._socket_pair[1], buff, READ_SIZE)).c_int32

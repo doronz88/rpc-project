@@ -184,8 +184,8 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
         return await self.get_images()
 
     @cached_async_method
-    async def get_uname(self) -> Container:
-        async with self.safe_calloc(utsname.sizeof()) as uname:
+    async def get_uname(self) -> utsname:
+        async with self.safe_calloc(utsname.SIZE) as uname:
             assert await self.symbols.uname(uname) == 0
             return await uname.parse(utsname)
 

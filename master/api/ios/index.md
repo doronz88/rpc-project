@@ -1976,7 +1976,7 @@ class AXElement(AbstractSymbol, ClientBound["IosClient[DarwinSymbolT_co]"], Gene
     def endianness(self) -> str:
         return self._client._endianness
 
-    async def get_dl_info(self) -> Container:
+    async def get_dl_info(self) -> Dl_info:
         return await self._sym.get_dl_info()
 
     async def objc_call(

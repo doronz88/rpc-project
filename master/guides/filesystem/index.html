@@ -1251,7 +1251,8 @@ async context manager so the descriptor is closed:</p>
 <a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a><span class="n">f</span><span class="o">.</span><span class="n">deallocate</span><span class="p">()</span>
 </code></pre></div>
 <p><code>File</code> also provides <code>tell()</code>, <code>fdatasync()</code>, <code>flock(operation)</code> (with <code>LOCK_*</code> from
-<code>rpcclient.core.structs.consts</code>), <code>dup()</code> and <code>parse(struct)</code> to read and parse a <code>construct</code> struct.</p>
+<code>rpcclient.core.structs.consts</code>), <code>dup()</code> and <code>parse(record)</code> to read and parse a fixed-size <a href="https://github.com/doronz88/bytestruct">bytestruct</a>
+record class.</p>
 <h2 id="copying-between-your-machine-and-the-target">Copying between your machine and the target<a class="headerlink" href="#copying-between-your-machine-and-the-target" title="Permanent link">&para;</a></h2>
 <p><code>push()</code> copies local files to the target and <code>pull()</code> copies remote files to your machine. Both
 accept a single path or a list, and <code>~</code> is expanded on each side:</p>
