@@ -512,12 +512,12 @@ class SpringBoard(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymb
 
     def __init__(self, client: "IosClient[DarwinSymbolT_co]") -> None:
         self._client = client
+        self._client.load_framework_lazy("SpringBoardServices")
 
     async def get_spring_board_server_port(self) -> int:
         """Return the SpringBoard server port.
 
         ```python
-        p.load_framework("SpringBoardServices")  # the subsystem does not load it
         p.springboard.get_spring_board_server_port()  # a mach port name, e.g. 0xf13
         ```
         """
@@ -529,7 +529,6 @@ class SpringBoard(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymb
         Raises RpcFailedLaunchingAppError when SpringBoard refuses to launch it.
 
         ```python
-        p.load_framework("SpringBoardServices")  # the subsystem does not load it
         p.springboard.launch_application("com.apple.Preferences")
         ```
         """
@@ -544,7 +543,6 @@ class SpringBoard(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymb
         """Return lockscreen and passcode status via SpringBoardServices.
 
         ```python
-        p.load_framework("SpringBoardServices")  # the subsystem does not load it
         status = p.springboard.get_screen_lock_status()  # e.g. ScreenLockStatus(lock=True, passcode=False)
         status.lock
         ```
@@ -560,7 +558,6 @@ class SpringBoard(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymb
         """Open a URL with the system handler, optionally unlocking.
 
         ```python
-        p.load_framework("SpringBoardServices")  # the subsystem does not load it
         p.springboard.open_sensitive_url_and_unlock("prefs:root=General")
         ```
         """
@@ -587,7 +584,6 @@ get_spring_board_server_port() -> int
 Return the SpringBoard server port.
 
 ```
-p.load_framework("SpringBoardServices")  # the subsystem does not load it
 p.springboard.get_spring_board_server_port()  # a mach port name, e.g. 0xf13
 ```
 
@@ -598,7 +594,6 @@ async def get_spring_board_server_port(self) -> int:
     """Return the SpringBoard server port.
 
     ```python
-    p.load_framework("SpringBoardServices")  # the subsystem does not load it
     p.springboard.get_spring_board_server_port()  # a mach port name, e.g. 0xf13
     ```
     """
@@ -616,7 +611,6 @@ Launch an app via SpringBoardServices.
 Raises RpcFailedLaunchingAppError when SpringBoard refuses to launch it.
 
 ```
-p.load_framework("SpringBoardServices")  # the subsystem does not load it
 p.springboard.launch_application("com.apple.Preferences")
 ```
 
@@ -629,7 +623,6 @@ async def launch_application(self, bundle_identifier: str) -> None:
     Raises RpcFailedLaunchingAppError when SpringBoard refuses to launch it.
 
     ```python
-    p.load_framework("SpringBoardServices")  # the subsystem does not load it
     p.springboard.launch_application("com.apple.Preferences")
     ```
     """
@@ -650,7 +643,6 @@ get_screen_lock_status() -> ScreenLockStatus
 Return lockscreen and passcode status via SpringBoardServices.
 
 ```
-p.load_framework("SpringBoardServices")  # the subsystem does not load it
 status = p.springboard.get_screen_lock_status()  # e.g. ScreenLockStatus(lock=True, passcode=False)
 status.lock
 ```
@@ -662,7 +654,6 @@ async def get_screen_lock_status(self) -> ScreenLockStatus:
     """Return lockscreen and passcode status via SpringBoardServices.
 
     ```python
-    p.load_framework("SpringBoardServices")  # the subsystem does not load it
     status = p.springboard.get_screen_lock_status()  # e.g. ScreenLockStatus(lock=True, passcode=False)
     status.lock
     ```
@@ -684,7 +675,6 @@ open_sensitive_url_and_unlock(url: str, unlock: bool = True) -> None
 Open a URL with the system handler, optionally unlocking.
 
 ```
-p.load_framework("SpringBoardServices")  # the subsystem does not load it
 p.springboard.open_sensitive_url_and_unlock("prefs:root=General")
 ```
 
@@ -695,7 +685,6 @@ async def open_sensitive_url_and_unlock(self, url: str, unlock: bool = True) -> 
     """Open a URL with the system handler, optionally unlocking.
 
     ```python
-    p.load_framework("SpringBoardServices")  # the subsystem does not load it
     p.springboard.open_sensitive_url_and_unlock("prefs:root=General")
     ```
     """
@@ -1034,7 +1023,7 @@ class Lockdown(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT
     async def add_pair_record(self, pair_record: dict, date: datetime, hostname: str | None = None) -> None:
         """Add a new pairing record and set its pairing date.
 
-        `pair_record` must contain `HostPrivateKey`, which is dropped before the record is written. The record
+        `HostPrivateKey`, if present, is dropped before the record is written (`pair_record` itself is left intact). The record
         is stored under the host ID of `hostname` (default: the local hostname).
 
         ```python
@@ -1047,7 +1036,7 @@ class Lockdown(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT
         """
         pair_record = dict(pair_record)
         # remove private key from pair record before adding it
-        pair_record.pop("HostPrivateKey")
+        pair_record.pop("HostPrivateKey", None)
 
         host_id = self.get_host_id(hostname)
         await self._client.fs.write_file(
@@ -1291,7 +1280,7 @@ add_pair_record(pair_record: dict, date: datetime, hostname: str | None = None) 
 
 Add a new pairing record and set its pairing date.
 
-`pair_record` must contain `HostPrivateKey`, which is dropped before the record is written. The record is stored under the host ID of `hostname` (default: the local hostname).
+`HostPrivateKey`, if present, is dropped before the record is written (`pair_record` itself is left intact). The record is stored under the host ID of `hostname` (default: the local hostname).
 
 ```
 import plistlib
@@ -1307,7 +1296,7 @@ Source code in `src/rpcclient/rpcclient/clients/ios/subsystems/lockdown.py`
 async def add_pair_record(self, pair_record: dict, date: datetime, hostname: str | None = None) -> None:
     """Add a new pairing record and set its pairing date.
 
-    `pair_record` must contain `HostPrivateKey`, which is dropped before the record is written. The record
+    `HostPrivateKey`, if present, is dropped before the record is written (`pair_record` itself is left intact). The record
     is stored under the host ID of `hostname` (default: the local hostname).
 
     ```python
@@ -1320,7 +1309,7 @@ async def add_pair_record(self, pair_record: dict, date: datetime, hostname: str
     """
     pair_record = dict(pair_record)
     # remove private key from pair record before adding it
-    pair_record.pop("HostPrivateKey")
+    pair_record.pop("HostPrivateKey", None)
 
     host_id = self.get_host_id(hostname)
     await self._client.fs.write_file(
@@ -1373,35 +1362,35 @@ class Backlight(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymbol
 
     def __init__(self, client: "IosClient[DarwinSymbolT_co]") -> None:
         self._client = client
+        self._client.load_framework_lazy("CoreBrightness")
 
     @cached_async_method
     async def _get_brightness(self) -> DarwinSymbolT_co:
         BrightnessSystemClient = await self._client.symbols.objc_getClass("BrightnessSystemClient")
         if not BrightnessSystemClient:
-            logging.error("failed to load BrightnessSystemClient class")
+            raise RpcClientException("BrightnessSystemClient is unavailable (CoreBrightness failed to load)")
         return await BrightnessSystemClient.objc_call("new")
 
     async def get_brightness(self) -> float:
         """Return the display brightness in the range 0.0-1.0.
 
+        Raises BadReturnValueError when the device reports no brightness (e.g. a VM without a backlight).
+
         ```python
-        p.load_framework("CoreBrightness")  # the subsystem does not load it
         p.backlight.get_brightness()
         ```
         """
-        return (
-            await (
-                await (await self._get_brightness()).objc_call(
-                    "copyPropertyForKey:", await self._client.cf("DisplayBrightness")
-                )
-            ).py(dict)
-        )["Brightness"]
+        result = await (await self._get_brightness()).objc_call(
+            "copyPropertyForKey:", await self._client.cf("DisplayBrightness")
+        )
+        if not result:
+            raise BadReturnValueError("failed to get DisplayBrightness")
+        return (await result.py(dict))["Brightness"]
 
     async def set_brightness(self, value: float) -> None:
         """Set the display brightness in the range 0.0-1.0.
 
         ```python
-        p.load_framework("CoreBrightness")  # the subsystem does not load it
         p.backlight.set_brightness(0.5)
         ```
         """
@@ -1419,8 +1408,9 @@ get_brightness() -> float
 
 Return the display brightness in the range 0.0-1.0.
 
+Raises BadReturnValueError when the device reports no brightness (e.g. a VM without a backlight).
+
 ```
-p.load_framework("CoreBrightness")  # the subsystem does not load it
 p.backlight.get_brightness()
 ```
 
@@ -1430,18 +1420,18 @@ Source code in `src/rpcclient/rpcclient/clients/ios/subsystems/backlight.py`
 async def get_brightness(self) -> float:
     """Return the display brightness in the range 0.0-1.0.
 
+    Raises BadReturnValueError when the device reports no brightness (e.g. a VM without a backlight).
+
     ```python
-    p.load_framework("CoreBrightness")  # the subsystem does not load it
     p.backlight.get_brightness()
     ```
     """
-    return (
-        await (
-            await (await self._get_brightness()).objc_call(
-                "copyPropertyForKey:", await self._client.cf("DisplayBrightness")
-            )
-        ).py(dict)
-    )["Brightness"]
+    result = await (await self._get_brightness()).objc_call(
+        "copyPropertyForKey:", await self._client.cf("DisplayBrightness")
+    )
+    if not result:
+        raise BadReturnValueError("failed to get DisplayBrightness")
+    return (await result.py(dict))["Brightness"]
 ````
 
 #### set_brightness
@@ -1453,7 +1443,6 @@ set_brightness(value: float) -> None
 Set the display brightness in the range 0.0-1.0.
 
 ```
-p.load_framework("CoreBrightness")  # the subsystem does not load it
 p.backlight.set_brightness(0.5)
 ```
 
@@ -1464,7 +1453,6 @@ async def set_brightness(self, value: float) -> None:
     """Set the display brightness in the range 0.0-1.0.
 
     ```python
-    p.load_framework("CoreBrightness")  # the subsystem does not load it
     p.backlight.set_brightness(0.5)
     ```
     """
@@ -2886,23 +2874,23 @@ class AXElement(AbstractSymbol, ClientBound["IosClient[DarwinSymbolT_co]"], Gene
         assert result is not None
         return result
 
-    async def identifier(self) -> str:
+    async def identifier(self) -> str | None:
         """Return the element identifier.
 
         ```python
         p.accessibility.primary_app().first_element().identifier()
         ```
         """
-        return await (await self.objc_call("identifier")).py(str)
+        return await (await self.objc_call("identifier")).py((str, NoneType))
 
-    async def url(self) -> str:
+    async def url(self) -> str | None:
         """Return the element URL.
 
         ```python
         p.accessibility.primary_app().first_element().url()
         ```
         """
-        return await (await self.objc_call("url")).py(str)
+        return await (await self.objc_call("url")).py((str, NoneType))
 
     async def path(self) -> DarwinSymbolT_co:
         """Return the element path object.
@@ -2932,25 +2920,25 @@ class AXElement(AbstractSymbol, ClientBound["IosClient[DarwinSymbolT_co]"], Gene
             print(element.label())
         ```
         """
-        return await (await self.objc_call("label")).py(str)
+        return await (await self.objc_call("label")).py((str, NoneType))
 
-    async def value(self) -> str:
+    async def value(self) -> str | None:
         """Return the element value.
 
         ```python
         p.accessibility.primary_app().first_element().value()
         ```
         """
-        return await (await self.objc_call("value")).py(str)
+        return await (await self.objc_call("value")).py((str, NoneType))
 
-    async def bundle_identifier(self) -> str:
+    async def bundle_identifier(self) -> str | None:
         """Return the owning app bundle identifier.
 
         ```python
         p.accessibility.primary_app().bundle_identifier()
         ```
         """
-        return await (await self.objc_call("bundleId")).py(str)
+        return await (await self.objc_call("bundleId")).py((str, NoneType))
 
     async def pid(self) -> int:
         """Return the owning process ID.
@@ -2959,16 +2947,16 @@ class AXElement(AbstractSymbol, ClientBound["IosClient[DarwinSymbolT_co]"], Gene
         p.accessibility.primary_app().pid()
         ```
         """
-        return (await self.objc_call("pid")).c_uint16
+        return (await self.objc_call("pid")).c_int32
 
-    async def process_name(self) -> str:
+    async def process_name(self) -> str | None:
         """Return the owning process name.
 
         ```python
         p.accessibility.primary_app().process_name()
         ```
         """
-        return await (await self.objc_call("processName")).py(str)
+        return await (await self.objc_call("processName")).py((str, NoneType))
 
     async def screen_locked(self) -> bool:
         """Return True if the screen is locked.
@@ -3410,7 +3398,7 @@ async def last_element(self) -> Self:
 #### identifier
 
 ```
-identifier() -> str
+identifier() -> str | None
 ```
 
 Return the element identifier.
@@ -3422,20 +3410,20 @@ p.accessibility.primary_app().first_element().identifier()
 Source code in `src/rpcclient/rpcclient/clients/ios/subsystems/accessibility.py`
 
 ````
-async def identifier(self) -> str:
+async def identifier(self) -> str | None:
     """Return the element identifier.
 
     ```python
     p.accessibility.primary_app().first_element().identifier()
     ```
     """
-    return await (await self.objc_call("identifier")).py(str)
+    return await (await self.objc_call("identifier")).py((str, NoneType))
 ````
 
 #### url
 
 ```
-url() -> str
+url() -> str | None
 ```
 
 Return the element URL.
@@ -3447,14 +3435,14 @@ p.accessibility.primary_app().first_element().url()
 Source code in `src/rpcclient/rpcclient/clients/ios/subsystems/accessibility.py`
 
 ````
-async def url(self) -> str:
+async def url(self) -> str | None:
     """Return the element URL.
 
     ```python
     p.accessibility.primary_app().first_element().url()
     ```
     """
-    return await (await self.objc_call("url")).py(str)
+    return await (await self.objc_call("url")).py((str, NoneType))
 ````
 
 #### path
@@ -3534,13 +3522,13 @@ async def label(self) -> str | None:
         print(element.label())
     ```
     """
-    return await (await self.objc_call("label")).py(str)
+    return await (await self.objc_call("label")).py((str, NoneType))
 ````
 
 #### value
 
 ```
-value() -> str
+value() -> str | None
 ```
 
 Return the element value.
@@ -3552,20 +3540,20 @@ p.accessibility.primary_app().first_element().value()
 Source code in `src/rpcclient/rpcclient/clients/ios/subsystems/accessibility.py`
 
 ````
-async def value(self) -> str:
+async def value(self) -> str | None:
     """Return the element value.
 
     ```python
     p.accessibility.primary_app().first_element().value()
     ```
     """
-    return await (await self.objc_call("value")).py(str)
+    return await (await self.objc_call("value")).py((str, NoneType))
 ````
 
 #### bundle_identifier
 
 ```
-bundle_identifier() -> str
+bundle_identifier() -> str | None
 ```
 
 Return the owning app bundle identifier.
@@ -3577,14 +3565,14 @@ p.accessibility.primary_app().bundle_identifier()
 Source code in `src/rpcclient/rpcclient/clients/ios/subsystems/accessibility.py`
 
 ````
-async def bundle_identifier(self) -> str:
+async def bundle_identifier(self) -> str | None:
     """Return the owning app bundle identifier.
 
     ```python
     p.accessibility.primary_app().bundle_identifier()
     ```
     """
-    return await (await self.objc_call("bundleId")).py(str)
+    return await (await self.objc_call("bundleId")).py((str, NoneType))
 ````
 
 #### pid
@@ -3609,13 +3597,13 @@ async def pid(self) -> int:
     p.accessibility.primary_app().pid()
     ```
     """
-    return (await self.objc_call("pid")).c_uint16
+    return (await self.objc_call("pid")).c_int32
 ````
 
 #### process_name
 
 ```
-process_name() -> str
+process_name() -> str | None
 ```
 
 Return the owning process name.
@@ -3627,14 +3615,14 @@ p.accessibility.primary_app().process_name()
 Source code in `src/rpcclient/rpcclient/clients/ios/subsystems/accessibility.py`
 
 ````
-async def process_name(self) -> str:
+async def process_name(self) -> str | None:
     """Return the owning process name.
 
     ```python
     p.accessibility.primary_app().process_name()
     ```
     """
-    return await (await self.objc_call("processName")).py(str)
+    return await (await self.objc_call("processName")).py((str, NoneType))
 ````
 
 #### screen_locked
@@ -4629,12 +4617,12 @@ class ScreenCapture(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSy
 
     def __init__(self, client: "IosClient[DarwinSymbolT_co]") -> None:
         self._client = client
+        self._client.load_framework_lazy("QuartzCore")
 
     async def main_display(self) -> DarwinSymbolT_co:
         """Return the main CADisplay instance.
 
         ```python
-        p.load_framework("QuartzCore")  # the subsystem does not load it
         p.screen_capture.main_display().objc_call("name").py()  # 'LCD'
         ```
         """
@@ -4643,24 +4631,25 @@ class ScreenCapture(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSy
     async def bounds(self) -> CGRect:
         """Return the main display bounds.
 
-        `x0`/`y0` are the origin; `x1`/`y1` hold the width and height, in pixels.
+        `x0`/`y0` are the origin and `x1`/`y1` the opposite corner, in pixels. The origin of the main display is
+        (0, 0), so `x1`/`y1` are also its width and height.
 
         ```python
-        p.load_framework("QuartzCore")  # the subsystem does not load it
         p.screen_capture.bounds()  # e.g. CGRect(x0=0.0, y0=0.0, x1=1290.0, y1=2796.0)
         ```
         """
         result = await (await type(self).main_display(self)).objc_call_raw("bounds")
-        return CGRect(x0=result.d0, y0=result.d1, x1=result.d2, y1=result.d3)
+        # -[CADisplay bounds] is a CGRect: origin (d0, d1), size (d2, d3)
+        return CGRect(x0=result.d0, y0=result.d1, x1=result.d0 + result.d2, y1=result.d1 + result.d3)
 
     async def screenshot(self) -> bytes:
         """Return a PNG screenshot of the current screen.
 
         ```python
-        p.load_framework("UIKit")  # the subsystem does not load it
         open("/tmp/screen.png", "wb").write(p.screen_capture.screenshot())
         ```
         """
+        await self._client.load_framework("UIKit")
         return await (
             await self._client.symbols.UIImagePNGRepresentation(await self._client.symbols._UICreateScreenUIImage())
         ).py(bytes)
@@ -4675,7 +4664,6 @@ main_display() -> DarwinSymbolT_co
 Return the main CADisplay instance.
 
 ```
-p.load_framework("QuartzCore")  # the subsystem does not load it
 p.screen_capture.main_display().objc_call("name").py()  # 'LCD'
 ```
 
@@ -4686,7 +4674,6 @@ async def main_display(self) -> DarwinSymbolT_co:
     """Return the main CADisplay instance.
 
     ```python
-    p.load_framework("QuartzCore")  # the subsystem does not load it
     p.screen_capture.main_display().objc_call("name").py()  # 'LCD'
     ```
     """
@@ -4701,10 +4688,9 @@ bounds() -> CGRect
 
 Return the main display bounds.
 
-`x0`/`y0` are the origin; `x1`/`y1` hold the width and height, in pixels.
+`x0`/`y0` are the origin and `x1`/`y1` the opposite corner, in pixels. The origin of the main display is (0, 0), so `x1`/`y1` are also its width and height.
 
 ```
-p.load_framework("QuartzCore")  # the subsystem does not load it
 p.screen_capture.bounds()  # e.g. CGRect(x0=0.0, y0=0.0, x1=1290.0, y1=2796.0)
 ```
 
@@ -4714,15 +4700,16 @@ Source code in `src/rpcclient/rpcclient/clients/ios/subsystems/screen_capture.py
 async def bounds(self) -> CGRect:
     """Return the main display bounds.
 
-    `x0`/`y0` are the origin; `x1`/`y1` hold the width and height, in pixels.
+    `x0`/`y0` are the origin and `x1`/`y1` the opposite corner, in pixels. The origin of the main display is
+    (0, 0), so `x1`/`y1` are also its width and height.
 
     ```python
-    p.load_framework("QuartzCore")  # the subsystem does not load it
     p.screen_capture.bounds()  # e.g. CGRect(x0=0.0, y0=0.0, x1=1290.0, y1=2796.0)
     ```
     """
     result = await (await type(self).main_display(self)).objc_call_raw("bounds")
-    return CGRect(x0=result.d0, y0=result.d1, x1=result.d2, y1=result.d3)
+    # -[CADisplay bounds] is a CGRect: origin (d0, d1), size (d2, d3)
+    return CGRect(x0=result.d0, y0=result.d1, x1=result.d0 + result.d2, y1=result.d1 + result.d3)
 ````
 
 #### screenshot
@@ -4734,7 +4721,6 @@ screenshot() -> bytes
 Return a PNG screenshot of the current screen.
 
 ```
-p.load_framework("UIKit")  # the subsystem does not load it
 open("/tmp/screen.png", "wb").write(p.screen_capture.screenshot())
 ```
 
@@ -4745,10 +4731,10 @@ async def screenshot(self) -> bytes:
     """Return a PNG screenshot of the current screen.
 
     ```python
-    p.load_framework("UIKit")  # the subsystem does not load it
     open("/tmp/screen.png", "wb").write(p.screen_capture.screenshot())
     ```
     """
+    await self._client.load_framework("UIKit")
     return await (
         await self._client.symbols.UIImagePNGRepresentation(await self._client.symbols._UICreateScreenUIImage())
     ).py(bytes)

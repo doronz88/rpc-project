@@ -294,16 +294,16 @@ p.load_all_libraries()
 
 ### Autorelease pools
 
+The pool is pushed when the `async with` block is entered and drained when it is left. A cell with `async with` is not rewritten by the console, so write `await` on every call in it yourself:
+
 ```
-# create an autorelease pool context, drained at the end
-pool_ctx = p.create_autorelease_pool_ctx()
-# ... do stuff ...
-pool_ctx.drain()
+async with await p.create_autorelease_pool_ctx() as pool_ctx:
+    temp = await p.cf('temp')                       # autoreleased into the pool
+    print(await pool_ctx.get_autorelease_pool())    # <AutoreleasePool 0x... contains 1 objects>
+    await pool_ctx.drain()                          # optional: drain before the block ends
+```
 
-# same, as a context manager
-with p.create_autorelease_pool_ctx() as pool_ctx:
-    ...  # do stuff
-
+```
 # iterate over all currently existing autorelease pools and their objects
 for pool in p.get_autorelease_pools():
     for obj in pool:
@@ -394,7 +394,7 @@ p.fs.pull('/var/mobile/Library/Preferences/com.apple.springboard.plist', '/tmp/'
 p.fs.pull('/var/mobile/Media/DCIM', '/tmp/dcim', recursive=True)
 ```
 
-Directories are skipped unless `recursive=True`; a copied directory lands inside the destination as `<dest>/<name>`. Existing destination files are **not** overwritten unless you pass `force=True`.
+Directories are skipped unless `recursive=True`; a copied directory lands inside the destination as `<dest>/<name>`. Existing destination files are **not** overwritten unless you pass `force=True`. Symbolic links are copied as links, with their target unchanged.
 
 To edit a remote file with local tools, `remote_file()` pulls it into a local temporary directory, yields the local `Path`, and pushes it back (with `force=True`) when the block exits:
 
@@ -435,7 +435,8 @@ p.fs.mkdir('/tmp/work', exist_ok=True)
 p.fs.touch('/tmp/work/empty.txt')                    # mode=0o666, exist_ok=True
 p.fs.rename('/tmp/work/empty.txt', '/tmp/work/a/empty.txt')
 p.fs.remove('/tmp/work/a/empty.txt')
-p.fs.remove('/tmp/work', recursive=True)             # force=True ignores errors
+p.fs.remove('/tmp/work', recursive=True)             # force=True ignores errors and a missing path;
+                                                     # symlinks are removed, not followed
 p.fs.truncate('/tmp/work/log.txt', 0)                # shrink or extend to a length
 p.fs.mkfifo('/tmp/work/pipe')                        # named pipe, mode=0o666
 ```
@@ -587,7 +588,7 @@ proc.parent()            # the parent as a Process
 proc.children()          # the direct children, as Process objects
 proc.cwd()               # current working directory
 proc.start_time()        # datetime (arm64 only)
-proc.arguments()         # ['/sbin/launchd']
+proc.arguments()         # [], the arguments after argv[0]; proc.procargs2().argv holds all of argv
 proc.environ()           # {'PATH': '...', ...}
 proc.cdhash()            # bytes
 proc.entitlements()      # dict of the entitlements the kernel holds for it; {} if it has none
@@ -646,6 +647,8 @@ proc.backtraces()                # one Backtrace (with frames) per thread
 
 `t.set_state(state)` writes a register state: change the fields of what `get_state()` returned and pass it back.
 
+`threads()` returns control ports when `proc.task()` is obtainable and the process is not one of Apple's own binaries (`/bin/sleep`, the system apps of iOS). Otherwise the threads are read-only: `get_state()` works, but `set_state()` raises `BadReturnValueError`. The kernel does not allow setting the thread state of Apple's binaries: through a control port it would kill `rpcserver`'s worker instead of returning an error.
+
 ### Symbols, Mach ports and memory graphs
 
 ```
@@ -696,8 +699,10 @@ Reads use `task_read_for_pid()`, while writes and `vm_allocate()` use `task_for_
 proc.kill()                      # SIGTERM by default
 proc.kill(SIGKILL)
 p.processes.kill(1234, SIGKILL)  # by pid
-p.processes.waitpid(result.pid)  # exit status; only for children of rpcserver, such as spawned ones
+p.processes.waitpid(pid, 1)      # WNOHANG: 0 while a child of rpcserver is still running
 ```
+
+`waitpid()` only works on children of `rpcserver`, and `rpcserver` reaps the children of `p.spawn(..., background=True)` itself. Their exit status is therefore normally lost: once such a child has exited, `waitpid()` raises `BadReturnValueError` (No child processes). A blocking `waitpid(pid)` still returns when the child exits, by raising that error, unless it happens to collect the status before `rpcserver` does. To get one, spawn in the foreground: the wait status is the `error` of the result.
 
 `proc.suspend()` freezes the whole process with `pid_suspend()` until `proc.resume()`. Unlike `SIGSTOP`, the parent is not notified. It needs `rpcserver` to run as root.
 
@@ -1447,7 +1452,8 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
         if ret.HasField("arm_registers"):
             d0 = ret.arm_registers.d0
             if return_float32:
-                return ctypes.c_float(d0).value
+                # a float is returned in s0: the low 32 bits of the register that d0 was decoded from
+                return struct.unpack("<f", struct.pack("<d", d0)[:4])[0]
             if return_float64:
                 return d0
             if return_raw:
@@ -2391,7 +2397,8 @@ async def call(
     if ret.HasField("arm_registers"):
         d0 = ret.arm_registers.d0
         if return_float32:
-            return ctypes.c_float(d0).value
+            # a float is returned in s0: the low 32 bits of the register that d0 was decoded from
+            return struct.unpack("<f", struct.pack("<d", d0)[:4])[0]
         if return_float64:
             return d0
         if return_raw:
@@ -3397,7 +3404,10 @@ class DirEntry(ClientBound[ClientT_co]):
             d_types = {S_IFLNK: DT_LNK, S_IFDIR: DT_DIR, S_IFREG: DT_REG}
             return self._entry.d_type == d_types[mode]
         else:
-            st_mode = (await self.stat(follow_symlinks=follow_symlinks)).st_mode
+            try:
+                st_mode = (await self.stat(follow_symlinks=follow_symlinks)).st_mode
+            except RpcFileNotFoundError:
+                return False  # a dangling symlink, as in os.DirEntry
             if not st_mode:
                 await self._client.raise_errno_exception(f"failed to stat(): {self.path}")
             return (st_mode & S_IFMT) == mode
@@ -4369,6 +4379,28 @@ class RemotePath(PurePosixPath, ClientBound[ClientT_co]):
         def _make_child(self, args) -> Self:
             return self.with_segments(self, *args)
 
+        # Before 3.12, pathlib builds every derived path with `_from_parsed_parts`, which skips `__init__`: the
+        # result has no client. Rebuild those through with_segments().
+        def _rebound(self, path: PurePosixPath) -> Self:
+            return self.with_segments(str(path))
+
+        @property
+        def parent(self) -> Self:
+            return self._rebound(PurePosixPath(str(self)).parent)
+
+        @property
+        def parents(self) -> "tuple[Self, ...]":  # pyright: ignore[reportIncompatibleMethodOverride]
+            return tuple(self._rebound(parent) for parent in PurePosixPath(str(self)).parents)
+
+        def with_name(self, name: str) -> Self:
+            return self._rebound(PurePosixPath(str(self)).with_name(name))
+
+        def with_suffix(self, suffix: str) -> Self:
+            return self._rebound(PurePosixPath(str(self)).with_suffix(suffix))
+
+        def relative_to(self, *other: "str | os.PathLike[str]") -> Self:  # pyright: ignore[reportIncompatibleMethodOverride]
+            return self._rebound(PurePosixPath(str(self)).relative_to(*other))
+
     def with_segments(self, *pathsegments: str | os.PathLike[str]) -> Self:
         """Build a path of the same type, bound to the same client (pathlib calls it for `/`, `.parent`, ...).
 
@@ -4432,7 +4464,7 @@ class RemotePath(PurePosixPath, ClientBound[ClientT_co]):
         p.fs.remote_path("/tmp/demo/hello.txt").is_dir()  # False
         ```
         """
-        return bool((await self.stat()).st_mode & S_IFDIR)
+        return ((await self.stat()).st_mode & S_IFMT) == S_IFDIR
 
     async def is_file(self) -> bool:
         """Return True if the path is a regular file.
@@ -4602,8 +4634,11 @@ class RemotePath(PurePosixPath, ClientBound[ClientT_co]):
         :param recursive:
         :param force:
         """
-        if await self.exists():
-            await self._client.fs.remove(self._path, recursive=recursive, force=force)
+        try:
+            await self._client.fs.lstat(self._path)  # not exists(): a dangling symlink is there to remove
+        except RpcFileNotFoundError:
+            return
+        await self._client.fs.remove(self._path, recursive=recursive, force=force)
 ````
 
 #### with_segments
@@ -4769,7 +4804,7 @@ async def is_dir(self) -> bool:
     p.fs.remote_path("/tmp/demo/hello.txt").is_dir()  # False
     ```
     """
-    return bool((await self.stat()).st_mode & S_IFDIR)
+    return ((await self.stat()).st_mode & S_IFMT) == S_IFDIR
 ````
 
 #### is_file
@@ -5225,8 +5260,11 @@ async def remove(self, recursive: bool = False, force: bool = False) -> None:
     :param recursive:
     :param force:
     """
-    if await self.exists():
-        await self._client.fs.remove(self._path, recursive=recursive, force=force)
+    try:
+        await self._client.fs.lstat(self._path)  # not exists(): a dangling symlink is there to remove
+    except RpcFileNotFoundError:
+        return
+    await self._client.fs.remove(self._path, recursive=recursive, force=force)
 ````
 
 ### RemoteTemporaryDir
@@ -5338,8 +5376,20 @@ class Fs(ClientBound[ClientT_co], abc.ABC):
             if stat.S_ISDIR(src_lstat.st_mode):
                 await self._cp_dir(src_file, dest_file, force)
             elif stat.S_ISLNK(src_lstat.st_mode):
-                symlink_full = await _do_path_op(src_file.readlink)
-                await _do_path_op(dest_file.symlink_to, symlink_full)
+                # exists() follows the link: only lstat sees a link that is already there
+                try:
+                    await _do_path_op(dest_file.lstat)
+                except (FileNotFoundError, RpcFileNotFoundError):
+                    pass
+                else:
+                    if not force:
+                        continue
+                    await _do_path_op(dest_file.unlink)
+                if isinstance(src_file, RemotePath):
+                    target = await self.readlink(src_file, absolute=False)
+                else:
+                    target = os.readlink(src_file)
+                await _do_path_op(dest_file.symlink_to, target)
             elif await _do_path_op(dest_file.exists) and not force:
                 pass
             else:
@@ -5400,7 +5450,7 @@ class Fs(ClientBound[ClientT_co], abc.ABC):
         p.fs.is_file("/tmp/demo")  # False
         ```
         """
-        return bool((await self.stat(path)).st_mode & S_IFREG)
+        return ((await self.stat(path)).st_mode & S_IFMT) == S_IFREG
 
     async def _chown(self, path: str | PurePath, uid: int, gid: int) -> None:
         """Change owner and group for a remote path."""
@@ -5447,20 +5497,26 @@ class Fs(ClientBound[ClientT_co], abc.ABC):
             await self._client.raise_errno_exception(f"failed to remove: {path}")
 
     async def remove(self, path: str | PurePath, recursive: bool = False, force: bool = False) -> None:
-        """Remove a file or directory tree on the remote filesystem.
+        """Remove a file or directory tree on the remote filesystem. Symbolic links are removed, never followed.
 
         ```python
         p.fs.remove("/tmp/demo/hello.txt")
         p.fs.remove("/tmp/demo/sub", recursive=True)
-        p.fs.remove("/tmp/demo/missing", force=True)  # no error
+        p.fs.remove("/tmp/demo/missing", recursive=True, force=True)  # no error
         ```
         """
-        if not recursive or await self.is_file(path):
-            await self._remove(path, force=force)
-            return
-
-        async for filename in self.find(path, topdown=False):
-            await self._remove(filename, force=force)
+        if recursive:
+            try:
+                is_dir = ((await self.lstat(path)).st_mode & S_IFMT) == S_IFDIR
+            except RpcFileNotFoundError:
+                if force:
+                    return
+                raise
+            if is_dir:
+                # symlinks are removed, never followed
+                for entry in await self.scandir(path):
+                    await self.remove(entry.path, recursive=await entry.is_dir(follow_symlinks=False), force=force)
+        await self._remove(path, force=force)
 
     async def rename(self, old: str | PurePath, new: str | PurePath) -> None:
         """Rename or move a path on the remote filesystem.
@@ -5872,7 +5928,7 @@ class Fs(ClientBound[ClientT_co], abc.ABC):
         topdown: bool = True,
         onerror: Callable[[Exception], object] | None = None,
     ) -> AsyncGenerator[tuple[str, list[str], list[str]]]:
-        """provides the same results as os.walk(top)
+        """provides the same results as os.walk(top): a symlink to a directory is listed, and not descended into
 
         ```python
         async for root, dirs, files in p.fs.walk("/tmp/demo/sub"):
@@ -5882,11 +5938,14 @@ class Fs(ClientBound[ClientT_co], abc.ABC):
         top = str(top)
         dirs = []
         files = []
+        links = set()
         try:
             for entry in await self.scandir(top):
                 try:
                     if await entry.is_dir():
                         dirs.append(entry.name)
+                        if await entry.is_symlink():
+                            links.add(entry.name)
                     else:
                         files.append(entry.name)
                 except Exception as e:
@@ -5902,6 +5961,8 @@ class Fs(ClientBound[ClientT_co], abc.ABC):
             yield top, dirs, files
 
         for d in dirs:
+            if d in links:
+                continue
             async for item in self.walk(posixpath.join(top, d), topdown=topdown, onerror=onerror):
                 yield item
 
@@ -6042,7 +6103,7 @@ async def is_file(self, path: str | PurePath) -> bool:
     p.fs.is_file("/tmp/demo")  # False
     ```
     """
-    return bool((await self.stat(path)).st_mode & S_IFREG)
+    return ((await self.stat(path)).st_mode & S_IFMT) == S_IFREG
 ````
 
 #### chown
@@ -6113,32 +6174,38 @@ async def chmod(self, path: str | PurePath, mode: int, recursive: bool = False) 
 remove(path: str | PurePath, recursive: bool = False, force: bool = False) -> None
 ```
 
-Remove a file or directory tree on the remote filesystem.
+Remove a file or directory tree on the remote filesystem. Symbolic links are removed, never followed.
 
 ```
 p.fs.remove("/tmp/demo/hello.txt")
 p.fs.remove("/tmp/demo/sub", recursive=True)
-p.fs.remove("/tmp/demo/missing", force=True)  # no error
+p.fs.remove("/tmp/demo/missing", recursive=True, force=True)  # no error
 ```
 
 Source code in `src/rpcclient/rpcclient/core/subsystems/fs.py`
 
 ````
 async def remove(self, path: str | PurePath, recursive: bool = False, force: bool = False) -> None:
-    """Remove a file or directory tree on the remote filesystem.
+    """Remove a file or directory tree on the remote filesystem. Symbolic links are removed, never followed.
 
     ```python
     p.fs.remove("/tmp/demo/hello.txt")
     p.fs.remove("/tmp/demo/sub", recursive=True)
-    p.fs.remove("/tmp/demo/missing", force=True)  # no error
+    p.fs.remove("/tmp/demo/missing", recursive=True, force=True)  # no error
     ```
     """
-    if not recursive or await self.is_file(path):
-        await self._remove(path, force=force)
-        return
-
-    async for filename in self.find(path, topdown=False):
-        await self._remove(filename, force=force)
+    if recursive:
+        try:
+            is_dir = ((await self.lstat(path)).st_mode & S_IFMT) == S_IFDIR
+        except RpcFileNotFoundError:
+            if force:
+                return
+            raise
+        if is_dir:
+            # symlinks are removed, never followed
+            for entry in await self.scandir(path):
+                await self.remove(entry.path, recursive=await entry.is_dir(follow_symlinks=False), force=force)
+    await self._remove(path, force=force)
 ````
 
 #### rename
@@ -7005,7 +7072,7 @@ async def find(self, top: str | PurePath, topdown: bool = True) -> AsyncGenerato
 walk(top: str | PurePath, topdown: bool = True, onerror: Callable[[Exception], object] | None = None) -> AsyncGenerator[tuple[str, list[str], list[str]]]
 ```
 
-provides the same results as os.walk(top)
+provides the same results as os.walk(top): a symlink to a directory is listed, and not descended into
 
 ```
 async for root, dirs, files in p.fs.walk("/tmp/demo/sub"):
@@ -7021,7 +7088,7 @@ async def walk(
     topdown: bool = True,
     onerror: Callable[[Exception], object] | None = None,
 ) -> AsyncGenerator[tuple[str, list[str], list[str]]]:
-    """provides the same results as os.walk(top)
+    """provides the same results as os.walk(top): a symlink to a directory is listed, and not descended into
 
     ```python
     async for root, dirs, files in p.fs.walk("/tmp/demo/sub"):
@@ -7031,11 +7098,14 @@ async def walk(
     top = str(top)
     dirs = []
     files = []
+    links = set()
     try:
         for entry in await self.scandir(top):
             try:
                 if await entry.is_dir():
                     dirs.append(entry.name)
+                    if await entry.is_symlink():
+                        links.add(entry.name)
                 else:
                     files.append(entry.name)
             except Exception as e:
@@ -7051,6 +7121,8 @@ async def walk(
         yield top, dirs, files
 
     for d in dirs:
+        if d in links:
+            continue
         async for item in self.walk(posixpath.join(top, d), topdown=topdown, onerror=onerror):
             yield item
 
@@ -8671,15 +8743,21 @@ class Processes(ClientBound[ClientT_co]):
             raise BadReturnValueError(f"kill({pid}, {sig}) failed ({await self._client.get_last_error()})")
 
     async def waitpid(self, pid: int, flags: int = 0) -> int:
-        """Wait for a remote process to change state and return status.
+        """Wait for a child of the server to change state and return its wait status, as waitpid(2) fills it.
 
-        Only children of the server can be waited for. `flags` takes the waitpid(2) options (1 is WNOHANG).
+        `flags` takes the waitpid(2) options (1 is WNOHANG, which gives 0 while the child is still running).
+
+        The server reaps the children of `spawn(..., background=True)` itself, so their status is normally lost:
+        once such a child has exited this raises `BadReturnValueError` (No child processes). A blocking call does
+        return when the child exits, by raising that error, unless it happens to collect the status before the
+        server does. The status of a foreground `spawn()` is the `error` of its result.
 
         ```python
         p.processes.waitpid(pid, 1)  # 0 while the child is still running
         ```
         """
-        async with self._client.safe_malloc(8) as stat_loc:
+        # zeroed: with WNOHANG nothing is written while the child is still running
+        async with self._client.safe_calloc(8) as stat_loc:
             err = (await self._client.symbols.waitpid(pid, stat_loc, flags)).c_int64
             if err == -1:
                 raise BadReturnValueError(f"waitpid(): returned {err} ({await self._client.get_last_error()})")
@@ -8720,9 +8798,11 @@ async def kill(self, pid: int, sig: int = SIGTERM) -> None:
 waitpid(pid: int, flags: int = 0) -> int
 ```
 
-Wait for a remote process to change state and return status.
+Wait for a child of the server to change state and return its wait status, as waitpid(2) fills it.
 
-Only children of the server can be waited for. `flags` takes the waitpid(2) options (1 is WNOHANG).
+`flags` takes the waitpid(2) options (1 is WNOHANG, which gives 0 while the child is still running).
+
+The server reaps the children of `spawn(..., background=True)` itself, so their status is normally lost: once such a child has exited this raises `BadReturnValueError` (No child processes). A blocking call does return when the child exits, by raising that error, unless it happens to collect the status before the server does. The status of a foreground `spawn()` is the `error` of its result.
 
 ```
 p.processes.waitpid(pid, 1)  # 0 while the child is still running
@@ -8732,15 +8812,21 @@ Source code in `src/rpcclient/rpcclient/core/subsystems/processes.py`
 
 ````
 async def waitpid(self, pid: int, flags: int = 0) -> int:
-    """Wait for a remote process to change state and return status.
+    """Wait for a child of the server to change state and return its wait status, as waitpid(2) fills it.
 
-    Only children of the server can be waited for. `flags` takes the waitpid(2) options (1 is WNOHANG).
+    `flags` takes the waitpid(2) options (1 is WNOHANG, which gives 0 while the child is still running).
+
+    The server reaps the children of `spawn(..., background=True)` itself, so their status is normally lost:
+    once such a child has exited this raises `BadReturnValueError` (No child processes). A blocking call does
+    return when the child exits, by raising that error, unless it happens to collect the status before the
+    server does. The status of a foreground `spawn()` is the `error` of its result.
 
     ```python
     p.processes.waitpid(pid, 1)  # 0 while the child is still running
     ```
     """
-    async with self._client.safe_malloc(8) as stat_loc:
+    # zeroed: with WNOHANG nothing is written while the child is still running
+    async with self._client.safe_calloc(8) as stat_loc:
         err = (await self._client.symbols.waitpid(pid, stat_loc, flags)).c_int64
         if err == -1:
             raise BadReturnValueError(f"waitpid(): returned {err} ({await self._client.get_last_error()})")
@@ -10070,14 +10156,15 @@ class Symbol(AbstractSymbol):
         """Call this symbol as a function pointer.
 
         Arguments may be ints (symbols included), floats, strings, bytes, enum members and paths. The result is a
-        symbol, unless `return_float64=True` (the function returns a double) or `return_raw=True` (get the return
-        registers: `x0`-`x7` and `d0`-`d7` on arm64). For a variadic function, pass the index of its first variadic
-        argument as `va_list_index`.
+        symbol, unless `return_float64=True` (the function returns a double), `return_float32=True` (a float) or
+        `return_raw=True` (get the return registers: `x0`-`x7` and `d0`-`d7` on arm64). For a variadic function, pass
+        the index of its first variadic argument as `va_list_index`.
 
         ```python
         p.symbols.strlen.call("hello")  # <DarwinSymbol: 0x5>
         p.symbols.strlen("hello")  # <DarwinSymbol: 0x5>
         p.symbols.sqrt(16.0, return_float64=True)  # 4.0
+        p.symbols.strtof("1.5", 0, return_float32=True)  # 1.5
         out = p.symbols.malloc(64)
         p.symbols.snprintf(out, 64, "%d-%s", 7, "x", va_list_index=3)
         out.peek_str()  # '7-x'
@@ -10299,12 +10386,13 @@ call(*args: RemoteCallArg, **kwargs) -> float | Self | Any
 
 Call this symbol as a function pointer.
 
-Arguments may be ints (symbols included), floats, strings, bytes, enum members and paths. The result is a symbol, unless `return_float64=True` (the function returns a double) or `return_raw=True` (get the return registers: `x0`-`x7` and `d0`-`d7` on arm64). For a variadic function, pass the index of its first variadic argument as `va_list_index`.
+Arguments may be ints (symbols included), floats, strings, bytes, enum members and paths. The result is a symbol, unless `return_float64=True` (the function returns a double), `return_float32=True` (a float) or `return_raw=True` (get the return registers: `x0`-`x7` and `d0`-`d7` on arm64). For a variadic function, pass the index of its first variadic argument as `va_list_index`.
 
 ```
 p.symbols.strlen.call("hello")  # <DarwinSymbol: 0x5>
 p.symbols.strlen("hello")  # <DarwinSymbol: 0x5>
 p.symbols.sqrt(16.0, return_float64=True)  # 4.0
+p.symbols.strtof("1.5", 0, return_float32=True)  # 1.5
 out = p.symbols.malloc(64)
 p.symbols.snprintf(out, 64, "%d-%s", 7, "x", va_list_index=3)
 out.peek_str()  # '7-x'
@@ -10317,14 +10405,15 @@ async def call(self, *args: "RemoteCallArg", **kwargs) -> "float | Self | Any":
     """Call this symbol as a function pointer.
 
     Arguments may be ints (symbols included), floats, strings, bytes, enum members and paths. The result is a
-    symbol, unless `return_float64=True` (the function returns a double) or `return_raw=True` (get the return
-    registers: `x0`-`x7` and `d0`-`d7` on arm64). For a variadic function, pass the index of its first variadic
-    argument as `va_list_index`.
+    symbol, unless `return_float64=True` (the function returns a double), `return_float32=True` (a float) or
+    `return_raw=True` (get the return registers: `x0`-`x7` and `d0`-`d7` on arm64). For a variadic function, pass
+    the index of its first variadic argument as `va_list_index`.
 
     ```python
     p.symbols.strlen.call("hello")  # <DarwinSymbol: 0x5>
     p.symbols.strlen("hello")  # <DarwinSymbol: 0x5>
     p.symbols.sqrt(16.0, return_float64=True)  # 4.0
+    p.symbols.strtof("1.5", 0, return_float32=True)  # 1.5
     out = p.symbols.malloc(64)
     p.symbols.snprintf(out, 64, "%d-%s", 7, "x", va_list_index=3)
     out.peek_str()  # '7-x'
@@ -11507,12 +11596,10 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
 
         async with self.safe_malloc(8) as p_error:
             await p_error.setindex(0, 0)
-            objc_data = await self._NSPropertyListSerialization.objc_call(
-                "dataWithPropertyList:format:options:error:",
-                symbol,
-                CFPropertyListFormat.kCFPropertyListBinaryFormat_v1_0,
-                0,
-                p_error,
+            # a Create function, so that the data is ours to release: the one NSPropertyListSerialization gives is
+            # autoreleased, and releasing that one crashes when its pool is drained
+            objc_data = await self.symbols.CFPropertyListCreateData(
+                kCFAllocatorDefault, symbol, CFPropertyListFormat.kCFPropertyListBinaryFormat_v1_0, 0, p_error
             )
             if await p_error.getindex(0) != 0:
                 raise CfSerializationError()
@@ -11522,7 +11609,7 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
         async with self.safe_malloc(count) as buf:
             await self.symbols.CFDataGetBytes(objc_data, 0, count, buf)
             result = plistlib.loads(await buf.peek(count))
-        await objc_data.objc_call("release")
+        await self.symbols.CFRelease(objc_data)
         return result
 
     async def cf(self, o: CfSerializable) -> DarwinSymbolT_co:
@@ -11551,6 +11638,7 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
                 0,
                 p_error,
             )
+            await self.symbols.CFRelease(plist_objc_bytes)
             if await p_error.getindex(0) != 0:
                 raise CfSerializationError()
             return result
@@ -11607,17 +11695,46 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
         """
         Test if a given symbol represents an objc object
 
+        Any value may be tested: it is read only if it is a malloc block or part of a loaded image. Classes, blocks
+        and tagged pointers are objects too, so an integer that happens to be a valid tagged pointer passes.
+
         ```python
+        p.is_objc_type(p.cf("hello"))  # True
+        p.is_objc_type(p.cf(5))  # True, a tagged pointer
         p.is_objc_type(p.symbols.malloc(8))  # False
         ```
 
         :param symbol:
         :return:
         """
-        class_info = await (await self.processes.get_self()).get_symbol_class_info(symbol)
-        if class_info == 0:
+        if symbol == 0:
             return False
-        return await (await class_info.objc_call("typeName")).py() == "ObjC"
+
+        if symbol & await self.symbols.objc_debug_taggedpointer_mask.getindex(0):
+            # the runtime does not dereference a tagged pointer: it looks its class up by the tag bits
+            class_ = await self.symbols.object_getClass(symbol)
+            if class_ == 0:
+                return False
+            return await (await self.symbols.class_getName(class_)).peek_str() != "__NSUnrecognizedTaggedPointer"
+
+        # The isa of an object leads to its class, then to the metaclass and then to the root metaclass, which is its
+        # own isa. Each of them is read only once it is known to be mapped, so that any value can be tested.
+        isa_mask = await self.symbols.objc_debug_isa_class_mask.getindex(0) & 0x7FFFFFFFFFF8
+        chain = [symbol]
+        async with self.safe_malloc(DL_INFO_SIZE) as info:
+            for depth in range(4):
+                current = chain[-1]
+                # dladdr() ignores the upper bits of an address, so they are checked here
+                if current % 8 or current >> 47:
+                    return False
+                if await self.symbols.malloc_size(current) < 16 and not await self.symbols.dladdr(current, info):
+                    return False
+                # a metaclass always has a super class; a root class has none, and without this check a pointer to
+                # an instance of one would pass for an object
+                if depth == 2 and await current.getindex(1) == 0:
+                    return False
+                chain.append(await current.getindex(0) & isa_mask)
+        return chain[4] == chain[3]
 
     async def rebind_symbols(self, populate_global_scope: bool = True) -> None:
         """Refresh `loaded_objc_classes`, the names of all Objective-C classes registered in the server process.
@@ -11719,7 +11836,7 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
 
     async def get_autorelease_pools(self) -> list[autorelease_pool.AutoreleasePool]:
         """
-        Get all autorelease pools currently in the thread.
+        Get all autorelease pools currently in the thread. The list is empty when no pool was pushed.
 
         ```python
         async with await p.create_autorelease_pool_ctx():
@@ -12090,12 +12207,10 @@ async def decode_cf(self, symbol: int) -> CfSerializable:
 
     async with self.safe_malloc(8) as p_error:
         await p_error.setindex(0, 0)
-        objc_data = await self._NSPropertyListSerialization.objc_call(
-            "dataWithPropertyList:format:options:error:",
-            symbol,
-            CFPropertyListFormat.kCFPropertyListBinaryFormat_v1_0,
-            0,
-            p_error,
+        # a Create function, so that the data is ours to release: the one NSPropertyListSerialization gives is
+        # autoreleased, and releasing that one crashes when its pool is drained
+        objc_data = await self.symbols.CFPropertyListCreateData(
+            kCFAllocatorDefault, symbol, CFPropertyListFormat.kCFPropertyListBinaryFormat_v1_0, 0, p_error
         )
         if await p_error.getindex(0) != 0:
             raise CfSerializationError()
@@ -12105,7 +12220,7 @@ async def decode_cf(self, symbol: int) -> CfSerializable:
     async with self.safe_malloc(count) as buf:
         await self.symbols.CFDataGetBytes(objc_data, 0, count, buf)
         result = plistlib.loads(await buf.peek(count))
-    await objc_data.objc_call("release")
+    await self.symbols.CFRelease(objc_data)
     return result
 ````
 
@@ -12154,6 +12269,7 @@ async def cf(self, o: CfSerializable) -> DarwinSymbolT_co:
             0,
             p_error,
         )
+        await self.symbols.CFRelease(plist_objc_bytes)
         if await p_error.getindex(0) != 0:
             raise CfSerializationError()
         return result
@@ -12295,7 +12411,11 @@ is_objc_type(symbol: DarwinSymbol) -> bool
 
 Test if a given symbol represents an objc object
 
+Any value may be tested: it is read only if it is a malloc block or part of a loaded image. Classes, blocks and tagged pointers are objects too, so an integer that happens to be a valid tagged pointer passes.
+
 ```
+p.is_objc_type(p.cf("hello"))  # True
+p.is_objc_type(p.cf(5))  # True, a tagged pointer
 p.is_objc_type(p.symbols.malloc(8))  # False
 ```
 
@@ -12318,17 +12438,46 @@ async def is_objc_type(self, symbol: DarwinSymbol) -> bool:
     """
     Test if a given symbol represents an objc object
 
+    Any value may be tested: it is read only if it is a malloc block or part of a loaded image. Classes, blocks
+    and tagged pointers are objects too, so an integer that happens to be a valid tagged pointer passes.
+
     ```python
+    p.is_objc_type(p.cf("hello"))  # True
+    p.is_objc_type(p.cf(5))  # True, a tagged pointer
     p.is_objc_type(p.symbols.malloc(8))  # False
     ```
 
     :param symbol:
     :return:
     """
-    class_info = await (await self.processes.get_self()).get_symbol_class_info(symbol)
-    if class_info == 0:
+    if symbol == 0:
         return False
-    return await (await class_info.objc_call("typeName")).py() == "ObjC"
+
+    if symbol & await self.symbols.objc_debug_taggedpointer_mask.getindex(0):
+        # the runtime does not dereference a tagged pointer: it looks its class up by the tag bits
+        class_ = await self.symbols.object_getClass(symbol)
+        if class_ == 0:
+            return False
+        return await (await self.symbols.class_getName(class_)).peek_str() != "__NSUnrecognizedTaggedPointer"
+
+    # The isa of an object leads to its class, then to the metaclass and then to the root metaclass, which is its
+    # own isa. Each of them is read only once it is known to be mapped, so that any value can be tested.
+    isa_mask = await self.symbols.objc_debug_isa_class_mask.getindex(0) & 0x7FFFFFFFFFF8
+    chain = [symbol]
+    async with self.safe_malloc(DL_INFO_SIZE) as info:
+        for depth in range(4):
+            current = chain[-1]
+            # dladdr() ignores the upper bits of an address, so they are checked here
+            if current % 8 or current >> 47:
+                return False
+            if await self.symbols.malloc_size(current) < 16 and not await self.symbols.dladdr(current, info):
+                return False
+            # a metaclass always has a super class; a root class has none, and without this check a pointer to
+            # an instance of one would pass for an object
+            if depth == 2 and await current.getindex(1) == 0:
+                return False
+            chain.append(await current.getindex(0) & isa_mask)
+    return chain[4] == chain[3]
 ````
 
 #### rebind_symbols
@@ -12525,7 +12674,7 @@ async def create_autorelease_pool_ctx(self) -> autorelease_pool.AutorelesePoolCt
 get_autorelease_pools() -> list[autorelease_pool.AutoreleasePool]
 ```
 
-Get all autorelease pools currently in the thread.
+Get all autorelease pools currently in the thread. The list is empty when no pool was pushed.
 
 ```
 async with await p.create_autorelease_pool_ctx():
@@ -12544,7 +12693,7 @@ Source code in `src/rpcclient/rpcclient/clients/darwin/client.py`
 ````
 async def get_autorelease_pools(self) -> list[autorelease_pool.AutoreleasePool]:
     """
-    Get all autorelease pools currently in the thread.
+    Get all autorelease pools currently in the thread. The list is empty when no pool was pushed.
 
     ```python
     async with await p.create_autorelease_pool_ctx():
@@ -15633,13 +15782,30 @@ class Thread(ClientBound[DarwinClientT_co]):
         """Set the architecture-specific thread state (as get_state() returns it)."""
         raise NotImplementedError()
 
-    async def resume(self) -> None:
-        """Resume execution of the thread."""
-        raise NotImplementedError()
-
     async def suspend(self) -> None:
-        """Suspend execution of the thread."""
-        raise NotImplementedError()
+        """Suspend execution of the thread.
+
+        ```python
+        thread = p.processes.get_by_pid(pid).threads()[0]
+        thread.suspend()
+        thread.get_state()
+        thread.resume()
+        ```
+        """
+        if await self._client.symbols.thread_suspend(self._thread_id):
+            raise BadReturnValueError("thread_suspend() failed")
+
+    async def resume(self) -> None:
+        """Resume execution of the thread.
+
+        ```python
+        thread = p.processes.get_by_pid(pid).threads()[0]
+        thread.suspend()
+        thread.resume()
+        ```
+        """
+        if await self._client.symbols.thread_resume(self._thread_id):
+            raise BadReturnValueError("thread_resume() failed")
 
     def __repr__(self) -> str:
         """Return a debug representation of the thread."""
@@ -15691,22 +15857,6 @@ async def set_state(self, state: BinaryStruct) -> None:
     raise NotImplementedError()
 ```
 
-#### resume
-
-```
-resume() -> None
-```
-
-Resume execution of the thread.
-
-Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
-
-```
-async def resume(self) -> None:
-    """Resume execution of the thread."""
-    raise NotImplementedError()
-```
-
 #### suspend
 
 ```
@@ -15715,13 +15865,59 @@ suspend() -> None
 
 Suspend execution of the thread.
 
+```
+thread = p.processes.get_by_pid(pid).threads()[0]
+thread.suspend()
+thread.get_state()
+thread.resume()
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def suspend(self) -> None:
-    """Suspend execution of the thread."""
-    raise NotImplementedError()
+    """Suspend execution of the thread.
+
+    ```python
+    thread = p.processes.get_by_pid(pid).threads()[0]
+    thread.suspend()
+    thread.get_state()
+    thread.resume()
+    ```
+    """
+    if await self._client.symbols.thread_suspend(self._thread_id):
+        raise BadReturnValueError("thread_suspend() failed")
+````
+
+#### resume
+
 ```
+resume() -> None
+```
+
+Resume execution of the thread.
+
+```
+thread = p.processes.get_by_pid(pid).threads()[0]
+thread.suspend()
+thread.resume()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+````
+async def resume(self) -> None:
+    """Resume execution of the thread.
+
+    ```python
+    thread = p.processes.get_by_pid(pid).threads()[0]
+    thread.suspend()
+    thread.resume()
+    ```
+    """
+    if await self._client.symbols.thread_resume(self._thread_id):
+        raise BadReturnValueError("thread_resume() failed")
+````
 
 ### IntelThread64
 
@@ -15752,7 +15948,11 @@ class IntelThread64(Thread[DarwinClientT_co]):
             return await p_state.parse(x86_thread_state64_t)
 
     async def set_state(self, state: BinaryStruct) -> None:
-        """Set the x86_64 thread state."""
+        """Set the x86_64 thread state.
+
+        The thread has to be a control port (see `Process.threads()`): the threads of Apple's own binaries, such
+        as `/bin/sleep`, are read-only, and setting their state raises `BadReturnValueError`.
+        """
         if await self._client.symbols.thread_set_state(
             self._thread_id,
             x86_THREAD_STATE64,
@@ -15808,11 +16008,17 @@ set_state(state: BinaryStruct) -> None
 
 Set the x86_64 thread state.
 
+The thread has to be a control port (see `Process.threads()`): the threads of Apple's own binaries, such as `/bin/sleep`, are read-only, and setting their state raises `BadReturnValueError`.
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
 ```
 async def set_state(self, state: BinaryStruct) -> None:
-    """Set the x86_64 thread state."""
+    """Set the x86_64 thread state.
+
+    The thread has to be a control port (see `Process.threads()`): the threads of Apple's own binaries, such
+    as `/bin/sleep`, are read-only, and setting their state raises `BadReturnValueError`.
+    """
     if await self._client.symbols.thread_set_state(
         self._thread_id,
         x86_THREAD_STATE64,
@@ -15851,7 +16057,22 @@ class ArmThread64(Thread[DarwinClientT_co]):
             return await p_state.parse(arm_thread_state64_t)
 
     async def set_state(self, state: BinaryStruct) -> None:
-        """Set the ARM64 thread state."""
+        """Set the ARM64 thread state.
+
+        The thread has to be a control port (see `Process.threads()`): the threads of Apple's own binaries, such
+        as `/bin/sleep`, are read-only, and setting their state raises `BadReturnValueError`.
+
+        ```python
+        proc = p.processes.get_by_pid(pid)
+        proc.suspend()
+        thread = proc.threads()[0]
+        state = thread.get_state()
+        state.x[19] = 0x4141
+        thread.set_state(state)
+        thread.get_state().x[19]  # 16705
+        proc.resume()
+        ```
+        """
         if await self._client.symbols.thread_set_state(
             self._thread_id,
             ARMThreadFlavors.ARM_THREAD_STATE64,
@@ -15859,31 +16080,6 @@ class ArmThread64(Thread[DarwinClientT_co]):
             ARM_THREAD_STATE64_COUNT,
         ):
             raise BadReturnValueError("thread_set_state() failed")
-
-    async def suspend(self) -> None:
-        """Suspend execution of the ARM64 thread.
-
-        ```python
-        thread = p.processes.get_by_pid(pid).threads()[0]
-        thread.suspend()
-        thread.get_state()
-        thread.resume()
-        ```
-        """
-        if await self._client.symbols.thread_suspend(self._thread_id):
-            raise BadReturnValueError("thread_suspend() failed")
-
-    async def resume(self) -> None:
-        """Resume execution of the ARM64 thread.
-
-        ```python
-        thread = p.processes.get_by_pid(pid).threads()[0]
-        thread.suspend()
-        thread.resume()
-        ```
-        """
-        if await self._client.symbols.thread_resume(self._thread_id):
-            raise BadReturnValueError("thread_resume() failed")
 ````
 
 #### get_state
@@ -15932,11 +16128,39 @@ set_state(state: BinaryStruct) -> None
 
 Set the ARM64 thread state.
 
-Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+The thread has to be a control port (see `Process.threads()`): the threads of Apple's own binaries, such as `/bin/sleep`, are read-only, and setting their state raises `BadReturnValueError`.
 
 ```
+proc = p.processes.get_by_pid(pid)
+proc.suspend()
+thread = proc.threads()[0]
+state = thread.get_state()
+state.x[19] = 0x4141
+thread.set_state(state)
+thread.get_state().x[19]  # 16705
+proc.resume()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+````
 async def set_state(self, state: BinaryStruct) -> None:
-    """Set the ARM64 thread state."""
+    """Set the ARM64 thread state.
+
+    The thread has to be a control port (see `Process.threads()`): the threads of Apple's own binaries, such
+    as `/bin/sleep`, are read-only, and setting their state raises `BadReturnValueError`.
+
+    ```python
+    proc = p.processes.get_by_pid(pid)
+    proc.suspend()
+    thread = proc.threads()[0]
+    state = thread.get_state()
+    state.x[19] = 0x4141
+    thread.set_state(state)
+    thread.get_state().x[19]  # 16705
+    proc.resume()
+    ```
+    """
     if await self._client.symbols.thread_set_state(
         self._thread_id,
         ARMThreadFlavors.ARM_THREAD_STATE64,
@@ -15944,68 +16168,6 @@ async def set_state(self, state: BinaryStruct) -> None:
         ARM_THREAD_STATE64_COUNT,
     ):
         raise BadReturnValueError("thread_set_state() failed")
-```
-
-#### suspend
-
-```
-suspend() -> None
-```
-
-Suspend execution of the ARM64 thread.
-
-```
-thread = p.processes.get_by_pid(pid).threads()[0]
-thread.suspend()
-thread.get_state()
-thread.resume()
-```
-
-Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
-
-````
-async def suspend(self) -> None:
-    """Suspend execution of the ARM64 thread.
-
-    ```python
-    thread = p.processes.get_by_pid(pid).threads()[0]
-    thread.suspend()
-    thread.get_state()
-    thread.resume()
-    ```
-    """
-    if await self._client.symbols.thread_suspend(self._thread_id):
-        raise BadReturnValueError("thread_suspend() failed")
-````
-
-#### resume
-
-```
-resume() -> None
-```
-
-Resume execution of the ARM64 thread.
-
-```
-thread = p.processes.get_by_pid(pid).threads()[0]
-thread.suspend()
-thread.resume()
-```
-
-Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
-
-````
-async def resume(self) -> None:
-    """Resume execution of the ARM64 thread.
-
-    ```python
-    thread = p.processes.get_by_pid(pid).threads()[0]
-    thread.suspend()
-    thread.resume()
-    ```
-    """
-    if await self._client.symbols.thread_resume(self._thread_id):
-        raise BadReturnValueError("thread_resume() failed")
 ````
 
 ### Region
@@ -16801,9 +16963,11 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return await self._client.processes.kill(self._pid, sig)
 
     async def waitpid(self, flags: int = 0) -> int:
-        """Wait for the remote process to change state and return status.
+        """Wait for the remote process to change state and return its wait status.
 
-        Only children of the server can be waited for. `flags` takes the waitpid(2) options (1 is WNOHANG).
+        Only children of the server can be waited for, and it reaps the background ones it spawned itself, so
+        after such a child exits this raises `BadReturnValueError` (see `Processes.waitpid`). `flags` takes the
+        waitpid(2) options (1 is WNOHANG).
 
         ```python
         proc = p.processes.get_by_pid(pid)
@@ -16937,17 +17101,18 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         raise ProcessSymbolAbsentError()
 
     async def get_symbol_class_info(self, address: int) -> DarwinSymbolT_co:
-        """Return Objective-C class info for the given address.
+        """Return Objective-C class info (a VMUClassInfo) for the object at the given address of the process.
 
-        The address must point at a live Objective-C object of the process.
-
-        ```python
-        obj = p.symbols.objc_getClass("NSObject").objc_call("new")
-        info = p.processes.get_self().get_symbol_class_info(obj)
-        info.objc_call("className").py(str)  # 'NSObject'
-        ```
+        Only the first 8 bytes of the object are examined, and a class is only reported when its instances fit in
+        them. So the result is 0 for a larger object, as it is for memory that is not an Objective-C object. An
+        address that cannot be read raises `BadReturnValueError`.
         """
-        return await (await type(self).vmu_object_identifier(self)).objc_call("classInfoForMemory:length:", address, 8)
+        # classInfoForMemory: reads its argument inside the server, so hand it a copy of the object's isa
+        async with self._client.safe_malloc(8) as memory:
+            await memory.poke(await self.peek(address, 8))
+            return await (await type(self).vmu_object_identifier(self)).objc_call(
+                "classInfoForMemory:length:", memory, 8
+            )
 
     async def get_symbol_address(
         self, name: str, lib: str | None = None
@@ -17031,8 +17196,17 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         """
         return [image for image in await type(self).images(self) if APP_SUFFIX in image.path]
 
+    async def _is_platform_binary(self) -> bool:
+        async with self._client.safe_calloc(4) as flags:
+            if await self._client.symbols.csops(self.pid, CS_OPS_STATUS, flags, 4):
+                return True  # cannot tell: stay on the safe side
+            return bool(struct.unpack("<I", await flags.peek(4))[0] & CS_PLATFORM_BINARY)
+
     async def threads(self) -> list[Thread]:
         """Return the list of threads in the process.
+
+        The threads are control ports when `task()` is obtainable and the process is not one of Apple's own
+        binaries. Otherwise they are read-only ones: their state can be read, but `set_state()` fails.
 
         ```python
         proc = p.processes.get_by_basename("Finder")
@@ -17041,9 +17215,19 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         """
         result = []
 
+        # task_threads() hands out thread ports of the same flavor as the task port it is given. Setting the state
+        # of a platform binary's thread through a control port does not fail: the kernel kills the caller (us) with
+        # a guard exception. So those get read-only ports, on which set_state() fails harmlessly.
+        try:
+            if await self._is_platform_binary():
+                raise BadReturnValueError("platform binary")
+            task = await type(self).task(self)
+        except BadReturnValueError:
+            task = await type(self).task_read(self)
+
         async with self._client.safe_malloc(8) as threads, self._client.safe_malloc(4) as count:
             count.item_size = 4
-            if await self._client.symbols.task_threads(await type(self).task_read(self), threads, count):
+            if await self._client.symbols.task_threads(task, threads, count):
                 raise BadReturnValueError("task_threads() failed")
 
             thread_count = (await count.getindex(0)).c_uint32
@@ -17267,13 +17451,15 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             "initWithTask:", await type(self).task_read(self)
         )
 
-    @cached_async_method
     async def vmu_region_identifier(self) -> DarwinSymbolT_co:
-        """Return the VMUVMRegionIdentifier object for this task.
+        """Return a new VMUVMRegionIdentifier object for this task.
+
+        It snapshots the regions when it is created, so every call makes a new one (release it when done).
 
         ```python
         identifier = p.processes.get_by_basename("Finder").vmu_region_identifier()
         identifier.objc_call("regions").objc_call("count")
+        identifier.objc_call("release")
         ```
         """
 
@@ -17693,8 +17879,12 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         #       "item1",
         #       "item2",
         #   )
-        regions_sym = await (await type(self).vmu_region_identifier(self)).objc_call("regions")
-        buf = cast(str, await type(regions_sym).cfdesc(regions_sym)).split("\n")[1:-1]
+        identifier = await self.vmu_region_identifier()
+        try:
+            regions_sym = await identifier.objc_call("regions")
+            buf = cast(str, await type(regions_sym).cfdesc(regions_sym)).split("\n")[1:-1]
+        finally:
+            await identifier.objc_call("release")
 
         for line in buf:
             # remove line prefix and suffix and split into words
@@ -17831,11 +18021,12 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
     async def dump_app(self, output_dir: str | PurePath, chunk_size: int = CHUNK_SIZE) -> None:
         """Dump every Mach-O image of the app bundle into the local `output_dir`, decrypted.
 
+        An image that is not encrypted (it has no LC_ENCRYPTION_INFO command) is copied as is.
+
         Based on:
         https://github.com/AloneMonkey/frida-ios-dump/blob/master/dump.js
 
         ```python
-        p.load_framework("BackBoardServices")
         proc = p.processes.launch("com.example.app")
         proc.dump_app("~/dumps/example")
         ```
@@ -17882,28 +18073,20 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
                             break
                         output_file.write(chunk)
 
-                    offset_cryptid = None
-
-                    # if image is encrypted, patch its encryption loader command
+                    # if image is encrypted, patch its encryption loader command (an image without one is dumped as is)
                     for load_command in macho_in_memory.load_commands:
                         if load_command.cmd in (
                             LOAD_COMMAND_TYPE.LC_ENCRYPTION_INFO_64,
                             LOAD_COMMAND_TYPE.LC_ENCRYPTION_INFO,
                         ):
-                            # cryptid follows cryptoff and cryptsize in both command variants
-                            offset_cryptid = load_command.data_offset + 8
                             crypt_offset = load_command.data.cryptoff
-                            crypt_size = load_command.data.cryptsize
+                            # cryptid follows cryptoff and cryptsize in both command variants
+                            output_file.seek(load_command.data_offset + 8, SEEK_SET)
+                            output_file.write(b"\x00" * 4)  # cryptid = 0
+                            output_file.seek(crypt_offset, SEEK_SET)
+                            output_file.flush()
+                            output_file.write(await image.address.peek(load_command.data.cryptsize, crypt_offset))
                             break
-                    else:
-                        raise RuntimeError("Failed to find LC_ENCRYPTION_INFO or LC_ENCRYPTION_INFO_64 command.")
-
-                    if offset_cryptid is not None:
-                        output_file.seek(offset_cryptid, SEEK_SET)
-                        output_file.write(b"\x00" * 4)  # cryptid = 0
-                        output_file.seek(crypt_offset, SEEK_SET)
-                        output_file.flush()
-                        output_file.write(await image.address.peek(crypt_size, crypt_offset))
 
     async def get_mach_ports(
         self, include_thread_info: bool = False, resolve_kobjects: bool = False
@@ -18041,9 +18224,9 @@ async def kill(self, sig: int = SIGTERM) -> None:
 waitpid(flags: int = 0) -> int
 ```
 
-Wait for the remote process to change state and return status.
+Wait for the remote process to change state and return its wait status.
 
-Only children of the server can be waited for. `flags` takes the waitpid(2) options (1 is WNOHANG).
+Only children of the server can be waited for, and it reaps the background ones it spawned itself, so after such a child exits this raises `BadReturnValueError` (see `Processes.waitpid`). `flags` takes the waitpid(2) options (1 is WNOHANG).
 
 ```
 proc = p.processes.get_by_pid(pid)
@@ -18054,9 +18237,11 @@ Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
 ````
 async def waitpid(self, flags: int = 0) -> int:
-    """Wait for the remote process to change state and return status.
+    """Wait for the remote process to change state and return its wait status.
 
-    Only children of the server can be waited for. `flags` takes the waitpid(2) options (1 is WNOHANG).
+    Only children of the server can be waited for, and it reaps the background ones it spawned itself, so
+    after such a child exits this raises `BadReturnValueError` (see `Processes.waitpid`). `flags` takes the
+    waitpid(2) options (1 is WNOHANG).
 
     ```python
     proc = p.processes.get_by_pid(pid)
@@ -18342,32 +18527,27 @@ async def get_symbol_image(self, name: str) -> Image:
 get_symbol_class_info(address: int) -> DarwinSymbolT_co
 ```
 
-Return Objective-C class info for the given address.
+Return Objective-C class info (a VMUClassInfo) for the object at the given address of the process.
 
-The address must point at a live Objective-C object of the process.
-
-```
-obj = p.symbols.objc_getClass("NSObject").objc_call("new")
-info = p.processes.get_self().get_symbol_class_info(obj)
-info.objc_call("className").py(str)  # 'NSObject'
-```
+Only the first 8 bytes of the object are examined, and a class is only reported when its instances fit in them. So the result is 0 for a larger object, as it is for memory that is not an Objective-C object. An address that cannot be read raises `BadReturnValueError`.
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-````
+```
 async def get_symbol_class_info(self, address: int) -> DarwinSymbolT_co:
-    """Return Objective-C class info for the given address.
+    """Return Objective-C class info (a VMUClassInfo) for the object at the given address of the process.
 
-    The address must point at a live Objective-C object of the process.
-
-    ```python
-    obj = p.symbols.objc_getClass("NSObject").objc_call("new")
-    info = p.processes.get_self().get_symbol_class_info(obj)
-    info.objc_call("className").py(str)  # 'NSObject'
-    ```
+    Only the first 8 bytes of the object are examined, and a class is only reported when its instances fit in
+    them. So the result is 0 for a larger object, as it is for memory that is not an Objective-C object. An
+    address that cannot be read raises `BadReturnValueError`.
     """
-    return await (await type(self).vmu_object_identifier(self)).objc_call("classInfoForMemory:length:", address, 8)
-````
+    # classInfoForMemory: reads its argument inside the server, so hand it a copy of the object's isa
+    async with self._client.safe_malloc(8) as memory:
+        await memory.poke(await self.peek(address, 8))
+        return await (await type(self).vmu_object_identifier(self)).objc_call(
+            "classInfoForMemory:length:", memory, 8
+        )
+```
 
 #### get_symbol_address
 
@@ -18532,6 +18712,8 @@ threads() -> list[Thread]
 
 Return the list of threads in the process.
 
+The threads are control ports when `task()` is obtainable and the process is not one of Apple's own binaries. Otherwise they are read-only ones: their state can be read, but `set_state()` fails.
+
 ```
 proc = p.processes.get_by_basename("Finder")
 proc.threads()  # [<ArmThread64 TID:...>, ...]
@@ -18543,6 +18725,9 @@ Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 async def threads(self) -> list[Thread]:
     """Return the list of threads in the process.
 
+    The threads are control ports when `task()` is obtainable and the process is not one of Apple's own
+    binaries. Otherwise they are read-only ones: their state can be read, but `set_state()` fails.
+
     ```python
     proc = p.processes.get_by_basename("Finder")
     proc.threads()  # [<ArmThread64 TID:...>, ...]
@@ -18550,9 +18735,19 @@ async def threads(self) -> list[Thread]:
     """
     result = []
 
+    # task_threads() hands out thread ports of the same flavor as the task port it is given. Setting the state
+    # of a platform binary's thread through a control port does not fail: the kernel kills the caller (us) with
+    # a guard exception. So those get read-only ports, on which set_state() fails harmlessly.
+    try:
+        if await self._is_platform_binary():
+            raise BadReturnValueError("platform binary")
+        task = await type(self).task(self)
+    except BadReturnValueError:
+        task = await type(self).task_read(self)
+
     async with self._client.safe_malloc(8) as threads, self._client.safe_malloc(4) as count:
         count.item_size = 4
-        if await self._client.symbols.task_threads(await type(self).task_read(self), threads, count):
+        if await self._client.symbols.task_threads(task, threads, count):
             raise BadReturnValueError("task_threads() failed")
 
         thread_count = (await count.getindex(0)).c_uint32
@@ -18881,23 +19076,28 @@ async def vmu_proc_info(self) -> DarwinSymbolT_co:
 vmu_region_identifier() -> DarwinSymbolT_co
 ```
 
-Return the VMUVMRegionIdentifier object for this task.
+Return a new VMUVMRegionIdentifier object for this task.
+
+It snapshots the regions when it is created, so every call makes a new one (release it when done).
 
 ```
 identifier = p.processes.get_by_basename("Finder").vmu_region_identifier()
 identifier.objc_call("regions").objc_call("count")
+identifier.objc_call("release")
 ```
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
 ````
-@cached_async_method
 async def vmu_region_identifier(self) -> DarwinSymbolT_co:
-    """Return the VMUVMRegionIdentifier object for this task.
+    """Return a new VMUVMRegionIdentifier object for this task.
+
+    It snapshots the regions when it is created, so every call makes a new one (release it when done).
 
     ```python
     identifier = p.processes.get_by_basename("Finder").vmu_region_identifier()
     identifier.objc_call("regions").objc_call("count")
+    identifier.objc_call("release")
     ```
     """
 
@@ -19819,8 +20019,12 @@ async def get_regions(self) -> list[Region[DarwinSymbolT_co]]:
     #       "item1",
     #       "item2",
     #   )
-    regions_sym = await (await type(self).vmu_region_identifier(self)).objc_call("regions")
-    buf = cast(str, await type(regions_sym).cfdesc(regions_sym)).split("\n")[1:-1]
+    identifier = await self.vmu_region_identifier()
+    try:
+        regions_sym = await identifier.objc_call("regions")
+        buf = cast(str, await type(regions_sym).cfdesc(regions_sym)).split("\n")[1:-1]
+    finally:
+        await identifier.objc_call("release")
 
     for line in buf:
         # remove line prefix and suffix and split into words
@@ -20053,10 +20257,11 @@ dump_app(output_dir: str | PurePath, chunk_size: int = CHUNK_SIZE) -> None
 
 Dump every Mach-O image of the app bundle into the local `output_dir`, decrypted.
 
+An image that is not encrypted (it has no LC_ENCRYPTION_INFO command) is copied as is.
+
 Based on: https://github.com/AloneMonkey/frida-ios-dump/blob/master/dump.js
 
 ```
-p.load_framework("BackBoardServices")
 proc = p.processes.launch("com.example.app")
 proc.dump_app("~/dumps/example")
 ```
@@ -20067,11 +20272,12 @@ Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 async def dump_app(self, output_dir: str | PurePath, chunk_size: int = CHUNK_SIZE) -> None:
     """Dump every Mach-O image of the app bundle into the local `output_dir`, decrypted.
 
+    An image that is not encrypted (it has no LC_ENCRYPTION_INFO command) is copied as is.
+
     Based on:
     https://github.com/AloneMonkey/frida-ios-dump/blob/master/dump.js
 
     ```python
-    p.load_framework("BackBoardServices")
     proc = p.processes.launch("com.example.app")
     proc.dump_app("~/dumps/example")
     ```
@@ -20118,28 +20324,20 @@ async def dump_app(self, output_dir: str | PurePath, chunk_size: int = CHUNK_SIZ
                         break
                     output_file.write(chunk)
 
-                offset_cryptid = None
-
-                # if image is encrypted, patch its encryption loader command
+                # if image is encrypted, patch its encryption loader command (an image without one is dumped as is)
                 for load_command in macho_in_memory.load_commands:
                     if load_command.cmd in (
                         LOAD_COMMAND_TYPE.LC_ENCRYPTION_INFO_64,
                         LOAD_COMMAND_TYPE.LC_ENCRYPTION_INFO,
                     ):
-                        # cryptid follows cryptoff and cryptsize in both command variants
-                        offset_cryptid = load_command.data_offset + 8
                         crypt_offset = load_command.data.cryptoff
-                        crypt_size = load_command.data.cryptsize
+                        # cryptid follows cryptoff and cryptsize in both command variants
+                        output_file.seek(load_command.data_offset + 8, SEEK_SET)
+                        output_file.write(b"\x00" * 4)  # cryptid = 0
+                        output_file.seek(crypt_offset, SEEK_SET)
+                        output_file.flush()
+                        output_file.write(await image.address.peek(load_command.data.cryptsize, crypt_offset))
                         break
-                else:
-                    raise RuntimeError("Failed to find LC_ENCRYPTION_INFO or LC_ENCRYPTION_INFO_64 command.")
-
-                if offset_cryptid is not None:
-                    output_file.seek(offset_cryptid, SEEK_SET)
-                    output_file.write(b"\x00" * 4)  # cryptid = 0
-                    output_file.seek(crypt_offset, SEEK_SET)
-                    output_file.flush()
-                    output_file.write(await image.address.peek(crypt_size, crypt_offset))
 ````
 
 #### get_mach_ports
@@ -25805,12 +26003,30 @@ class XPCDictionary(XPCObject[DarwinSymbolT_co]):
         await self._client.symbols.xpc_dictionary_set_uuid(self, key, value.bytes)
 
     async def set_dictionary(self, key: str, value: int) -> None:
-        """Set `key` to another XPC dictionary."""
-        await self._client.symbols.xpc_dictionary_set_dictionary(self, key, value)
+        """Set `key` to another XPC dictionary.
 
-    async def set_object(self, obj: XPCObject) -> None:
-        """Call `xpc_dictionary_set_object` with `obj`."""
-        await self._client.symbols.xpc_dictionary_set_object(self, obj)
+        ```python
+        d = p.xpc.create_xpc_dictionary()
+        sub = p.xpc.create_xpc_dictionary()
+        sub.set_string("k", "v")
+        d.set_dictionary("sub", sub)
+        d.get_dictionary("sub").get_string("k")  # 'v'
+        ```
+        """
+        await self._client.symbols.xpc_dictionary_set_value(self, key, value)
+
+    async def set_object(self, key: str, obj: XPCObject) -> None:
+        """Set `key` to any XPC object. Same as `set_value()`.
+
+        ```python
+        d = p.xpc.create_xpc_dictionary()
+        array = p.xpc.create_xpc_array()
+        array.set_data(b"hello")
+        d.set_object("items", array)
+        p.xpc.decode_xpc_object_using_cf_serialization(d.get_object("items"))  # [b'hello']
+        ```
+        """
+        await self._client.symbols.xpc_dictionary_set_value(self, key, obj)
 
     async def set_value(self, key: str, obj: XPCObject) -> None:
         """Set `key` to any XPC object (`xpc_dictionary_set_value`), e.g. another dictionary or an array.
@@ -25884,20 +26100,30 @@ class XPCDictionary(XPCObject[DarwinSymbolT_co]):
             )
 
     async def get_fd(self, key: str) -> int:
-        """Return a file descriptor for the one stored under `key`."""
-        return await self._client.symbols.xpc_dictionary_get_fd(self, key)
+        """Return a new file descriptor (`xpc_dictionary_dup_fd`) of the server process for the one stored under
+        `key`, or -1 if there is none. Close it when done.
 
-    async def get_uuid(self, key: str) -> str:
-        """Return the UUID stored under `key`: its raw bytes, read as a string (up to the first NUL byte).
+        ```python
+        fd = p.symbols.open("/etc/hosts", O_RDONLY)
+        d = p.xpc.create_xpc_dictionary()
+        d.set_fd("file", fd)
+        dup = d.get_fd("file")  # another descriptor of the same open file
+        p.symbols.close(dup)
+        ```
+        """
+        return (await self._client.symbols.xpc_dictionary_dup_fd(self, key)).c_int32
+
+    async def get_uuid(self, key: str) -> UUID:
+        """Return the UUID stored under `key`.
 
         ```python
         from uuid import UUID
         d = p.xpc.create_xpc_dictionary()
         d.set_uuid("id", UUID("12345678-1234-5678-1234-567812345678"))
-        d.get_uuid("id")
+        d.get_uuid("id")  # UUID('12345678-1234-5678-1234-567812345678')
         ```
         """
-        return await (await self._client.symbols.xpc_dictionary_get_uuid(self, key)).peek_str()
+        return UUID(bytes=await (await self._client.symbols.xpc_dictionary_get_uuid(self, key)).peek(16))
 
     async def get_dictionary(self, key: str) -> "XPCDictionary":
         """Return the dictionary stored under `key`.
@@ -25913,8 +26139,15 @@ class XPCDictionary(XPCObject[DarwinSymbolT_co]):
         return XPCDictionary(await self._client.symbols.xpc_dictionary_get_dictionary(self, key), self._client)
 
     async def get_object(self, key: str) -> XPCObject:
-        """Call `xpc_dictionary_get_object` for `key`."""
-        return XPCObject(await self._client.symbols.xpc_dictionary_get_object(self, key), self._client)
+        """Return the XPC object stored under `key`. Same as `get_value()`.
+
+        ```python
+        d = p.xpc.create_xpc_dictionary()
+        d.set_string("name", "value")
+        d.get_object("name").type() == p.symbols._xpc_type_string  # True
+        ```
+        """
+        return XPCObject(await self._client.symbols.xpc_dictionary_get_value(self, key), self._client)
 
     async def get_value(self, key: str) -> XPCObject:
         """Return the XPC object stored under `key` (`xpc_dictionary_get_value`). It equals 0 if there is no such key.
@@ -26140,29 +26373,63 @@ set_dictionary(key: str, value: int) -> None
 
 Set `key` to another XPC dictionary.
 
+```
+d = p.xpc.create_xpc_dictionary()
+sub = p.xpc.create_xpc_dictionary()
+sub.set_string("k", "v")
+d.set_dictionary("sub", sub)
+d.get_dictionary("sub").get_string("k")  # 'v'
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
 
-```
+````
 async def set_dictionary(self, key: str, value: int) -> None:
-    """Set `key` to another XPC dictionary."""
-    await self._client.symbols.xpc_dictionary_set_dictionary(self, key, value)
-```
+    """Set `key` to another XPC dictionary.
+
+    ```python
+    d = p.xpc.create_xpc_dictionary()
+    sub = p.xpc.create_xpc_dictionary()
+    sub.set_string("k", "v")
+    d.set_dictionary("sub", sub)
+    d.get_dictionary("sub").get_string("k")  # 'v'
+    ```
+    """
+    await self._client.symbols.xpc_dictionary_set_value(self, key, value)
+````
 
 #### set_object
 
 ```
-set_object(obj: XPCObject) -> None
+set_object(key: str, obj: XPCObject) -> None
 ```
 
-Call `xpc_dictionary_set_object` with `obj`.
+Set `key` to any XPC object. Same as `set_value()`.
+
+```
+d = p.xpc.create_xpc_dictionary()
+array = p.xpc.create_xpc_array()
+array.set_data(b"hello")
+d.set_object("items", array)
+p.xpc.decode_xpc_object_using_cf_serialization(d.get_object("items"))  # [b'hello']
+```
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
 
-```
-async def set_object(self, obj: XPCObject) -> None:
-    """Call `xpc_dictionary_set_object` with `obj`."""
-    await self._client.symbols.xpc_dictionary_set_object(self, obj)
-```
+````
+async def set_object(self, key: str, obj: XPCObject) -> None:
+    """Set `key` to any XPC object. Same as `set_value()`.
+
+    ```python
+    d = p.xpc.create_xpc_dictionary()
+    array = p.xpc.create_xpc_array()
+    array.set_data(b"hello")
+    d.set_object("items", array)
+    p.xpc.decode_xpc_object_using_cf_serialization(d.get_object("items"))  # [b'hello']
+    ```
+    """
+    await self._client.symbols.xpc_dictionary_set_value(self, key, obj)
+````
 
 #### set_value
 
@@ -26351,45 +26618,63 @@ async def get_data(self, key: str) -> bytes:
 get_fd(key: str) -> int
 ```
 
-Return a file descriptor for the one stored under `key`.
-
-Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+Return a new file descriptor (`xpc_dictionary_dup_fd`) of the server process for the one stored under `key`, or -1 if there is none. Close it when done.
 
 ```
-async def get_fd(self, key: str) -> int:
-    """Return a file descriptor for the one stored under `key`."""
-    return await self._client.symbols.xpc_dictionary_get_fd(self, key)
-```
-
-#### get_uuid
-
-```
-get_uuid(key: str) -> str
-```
-
-Return the UUID stored under `key`: its raw bytes, read as a string (up to the first NUL byte).
-
-```
-from uuid import UUID
+fd = p.symbols.open("/etc/hosts", O_RDONLY)
 d = p.xpc.create_xpc_dictionary()
-d.set_uuid("id", UUID("12345678-1234-5678-1234-567812345678"))
-d.get_uuid("id")
+d.set_fd("file", fd)
+dup = d.get_fd("file")  # another descriptor of the same open file
+p.symbols.close(dup)
 ```
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
 
 ````
-async def get_uuid(self, key: str) -> str:
-    """Return the UUID stored under `key`: its raw bytes, read as a string (up to the first NUL byte).
+async def get_fd(self, key: str) -> int:
+    """Return a new file descriptor (`xpc_dictionary_dup_fd`) of the server process for the one stored under
+    `key`, or -1 if there is none. Close it when done.
+
+    ```python
+    fd = p.symbols.open("/etc/hosts", O_RDONLY)
+    d = p.xpc.create_xpc_dictionary()
+    d.set_fd("file", fd)
+    dup = d.get_fd("file")  # another descriptor of the same open file
+    p.symbols.close(dup)
+    ```
+    """
+    return (await self._client.symbols.xpc_dictionary_dup_fd(self, key)).c_int32
+````
+
+#### get_uuid
+
+```
+get_uuid(key: str) -> UUID
+```
+
+Return the UUID stored under `key`.
+
+```
+from uuid import UUID
+d = p.xpc.create_xpc_dictionary()
+d.set_uuid("id", UUID("12345678-1234-5678-1234-567812345678"))
+d.get_uuid("id")  # UUID('12345678-1234-5678-1234-567812345678')
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def get_uuid(self, key: str) -> UUID:
+    """Return the UUID stored under `key`.
 
     ```python
     from uuid import UUID
     d = p.xpc.create_xpc_dictionary()
     d.set_uuid("id", UUID("12345678-1234-5678-1234-567812345678"))
-    d.get_uuid("id")
+    d.get_uuid("id")  # UUID('12345678-1234-5678-1234-567812345678')
     ```
     """
-    return await (await self._client.symbols.xpc_dictionary_get_uuid(self, key)).peek_str()
+    return UUID(bytes=await (await self._client.symbols.xpc_dictionary_get_uuid(self, key)).peek(16))
 ````
 
 #### get_dictionary
@@ -26431,15 +26716,28 @@ async def get_dictionary(self, key: str) -> "XPCDictionary":
 get_object(key: str) -> XPCObject
 ```
 
-Call `xpc_dictionary_get_object` for `key`.
+Return the XPC object stored under `key`. Same as `get_value()`.
+
+```
+d = p.xpc.create_xpc_dictionary()
+d.set_string("name", "value")
+d.get_object("name").type() == p.symbols._xpc_type_string  # True
+```
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
 
-```
+````
 async def get_object(self, key: str) -> XPCObject:
-    """Call `xpc_dictionary_get_object` for `key`."""
-    return XPCObject(await self._client.symbols.xpc_dictionary_get_object(self, key), self._client)
-```
+    """Return the XPC object stored under `key`. Same as `get_value()`.
+
+    ```python
+    d = p.xpc.create_xpc_dictionary()
+    d.set_string("name", "value")
+    d.get_object("name").type() == p.symbols._xpc_type_string  # True
+    ```
+    """
+    return XPCObject(await self._client.symbols.xpc_dictionary_get_value(self, key), self._client)
+````
 
 #### get_value
 
@@ -27932,12 +28230,12 @@ class SpringBoard(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymb
 
     def __init__(self, client: "IosClient[DarwinSymbolT_co]") -> None:
         self._client = client
+        self._client.load_framework_lazy("SpringBoardServices")
 
     async def get_spring_board_server_port(self) -> int:
         """Return the SpringBoard server port.
 
         ```python
-        p.load_framework("SpringBoardServices")  # the subsystem does not load it
         p.springboard.get_spring_board_server_port()  # a mach port name, e.g. 0xf13
         ```
         """
@@ -27949,7 +28247,6 @@ class SpringBoard(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymb
         Raises RpcFailedLaunchingAppError when SpringBoard refuses to launch it.
 
         ```python
-        p.load_framework("SpringBoardServices")  # the subsystem does not load it
         p.springboard.launch_application("com.apple.Preferences")
         ```
         """
@@ -27964,7 +28261,6 @@ class SpringBoard(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymb
         """Return lockscreen and passcode status via SpringBoardServices.
 
         ```python
-        p.load_framework("SpringBoardServices")  # the subsystem does not load it
         status = p.springboard.get_screen_lock_status()  # e.g. ScreenLockStatus(lock=True, passcode=False)
         status.lock
         ```
@@ -27980,7 +28276,6 @@ class SpringBoard(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymb
         """Open a URL with the system handler, optionally unlocking.
 
         ```python
-        p.load_framework("SpringBoardServices")  # the subsystem does not load it
         p.springboard.open_sensitive_url_and_unlock("prefs:root=General")
         ```
         """
@@ -28007,7 +28302,6 @@ get_spring_board_server_port() -> int
 Return the SpringBoard server port.
 
 ```
-p.load_framework("SpringBoardServices")  # the subsystem does not load it
 p.springboard.get_spring_board_server_port()  # a mach port name, e.g. 0xf13
 ```
 
@@ -28018,7 +28312,6 @@ async def get_spring_board_server_port(self) -> int:
     """Return the SpringBoard server port.
 
     ```python
-    p.load_framework("SpringBoardServices")  # the subsystem does not load it
     p.springboard.get_spring_board_server_port()  # a mach port name, e.g. 0xf13
     ```
     """
@@ -28036,7 +28329,6 @@ Launch an app via SpringBoardServices.
 Raises RpcFailedLaunchingAppError when SpringBoard refuses to launch it.
 
 ```
-p.load_framework("SpringBoardServices")  # the subsystem does not load it
 p.springboard.launch_application("com.apple.Preferences")
 ```
 
@@ -28049,7 +28341,6 @@ async def launch_application(self, bundle_identifier: str) -> None:
     Raises RpcFailedLaunchingAppError when SpringBoard refuses to launch it.
 
     ```python
-    p.load_framework("SpringBoardServices")  # the subsystem does not load it
     p.springboard.launch_application("com.apple.Preferences")
     ```
     """
@@ -28070,7 +28361,6 @@ get_screen_lock_status() -> ScreenLockStatus
 Return lockscreen and passcode status via SpringBoardServices.
 
 ```
-p.load_framework("SpringBoardServices")  # the subsystem does not load it
 status = p.springboard.get_screen_lock_status()  # e.g. ScreenLockStatus(lock=True, passcode=False)
 status.lock
 ```
@@ -28082,7 +28372,6 @@ async def get_screen_lock_status(self) -> ScreenLockStatus:
     """Return lockscreen and passcode status via SpringBoardServices.
 
     ```python
-    p.load_framework("SpringBoardServices")  # the subsystem does not load it
     status = p.springboard.get_screen_lock_status()  # e.g. ScreenLockStatus(lock=True, passcode=False)
     status.lock
     ```
@@ -28104,7 +28393,6 @@ open_sensitive_url_and_unlock(url: str, unlock: bool = True) -> None
 Open a URL with the system handler, optionally unlocking.
 
 ```
-p.load_framework("SpringBoardServices")  # the subsystem does not load it
 p.springboard.open_sensitive_url_and_unlock("prefs:root=General")
 ```
 
@@ -28115,7 +28403,6 @@ async def open_sensitive_url_and_unlock(self, url: str, unlock: bool = True) -> 
     """Open a URL with the system handler, optionally unlocking.
 
     ```python
-    p.load_framework("SpringBoardServices")  # the subsystem does not load it
     p.springboard.open_sensitive_url_and_unlock("prefs:root=General")
     ```
     """
@@ -28454,7 +28741,7 @@ class Lockdown(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT
     async def add_pair_record(self, pair_record: dict, date: datetime, hostname: str | None = None) -> None:
         """Add a new pairing record and set its pairing date.
 
-        `pair_record` must contain `HostPrivateKey`, which is dropped before the record is written. The record
+        `HostPrivateKey`, if present, is dropped before the record is written (`pair_record` itself is left intact). The record
         is stored under the host ID of `hostname` (default: the local hostname).
 
         ```python
@@ -28467,7 +28754,7 @@ class Lockdown(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT
         """
         pair_record = dict(pair_record)
         # remove private key from pair record before adding it
-        pair_record.pop("HostPrivateKey")
+        pair_record.pop("HostPrivateKey", None)
 
         host_id = self.get_host_id(hostname)
         await self._client.fs.write_file(
@@ -28711,7 +28998,7 @@ add_pair_record(pair_record: dict, date: datetime, hostname: str | None = None) 
 
 Add a new pairing record and set its pairing date.
 
-`pair_record` must contain `HostPrivateKey`, which is dropped before the record is written. The record is stored under the host ID of `hostname` (default: the local hostname).
+`HostPrivateKey`, if present, is dropped before the record is written (`pair_record` itself is left intact). The record is stored under the host ID of `hostname` (default: the local hostname).
 
 ```
 import plistlib
@@ -28727,7 +29014,7 @@ Source code in `src/rpcclient/rpcclient/clients/ios/subsystems/lockdown.py`
 async def add_pair_record(self, pair_record: dict, date: datetime, hostname: str | None = None) -> None:
     """Add a new pairing record and set its pairing date.
 
-    `pair_record` must contain `HostPrivateKey`, which is dropped before the record is written. The record
+    `HostPrivateKey`, if present, is dropped before the record is written (`pair_record` itself is left intact). The record
     is stored under the host ID of `hostname` (default: the local hostname).
 
     ```python
@@ -28740,7 +29027,7 @@ async def add_pair_record(self, pair_record: dict, date: datetime, hostname: str
     """
     pair_record = dict(pair_record)
     # remove private key from pair record before adding it
-    pair_record.pop("HostPrivateKey")
+    pair_record.pop("HostPrivateKey", None)
 
     host_id = self.get_host_id(hostname)
     await self._client.fs.write_file(
@@ -28793,35 +29080,35 @@ class Backlight(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymbol
 
     def __init__(self, client: "IosClient[DarwinSymbolT_co]") -> None:
         self._client = client
+        self._client.load_framework_lazy("CoreBrightness")
 
     @cached_async_method
     async def _get_brightness(self) -> DarwinSymbolT_co:
         BrightnessSystemClient = await self._client.symbols.objc_getClass("BrightnessSystemClient")
         if not BrightnessSystemClient:
-            logging.error("failed to load BrightnessSystemClient class")
+            raise RpcClientException("BrightnessSystemClient is unavailable (CoreBrightness failed to load)")
         return await BrightnessSystemClient.objc_call("new")
 
     async def get_brightness(self) -> float:
         """Return the display brightness in the range 0.0-1.0.
 
+        Raises BadReturnValueError when the device reports no brightness (e.g. a VM without a backlight).
+
         ```python
-        p.load_framework("CoreBrightness")  # the subsystem does not load it
         p.backlight.get_brightness()
         ```
         """
-        return (
-            await (
-                await (await self._get_brightness()).objc_call(
-                    "copyPropertyForKey:", await self._client.cf("DisplayBrightness")
-                )
-            ).py(dict)
-        )["Brightness"]
+        result = await (await self._get_brightness()).objc_call(
+            "copyPropertyForKey:", await self._client.cf("DisplayBrightness")
+        )
+        if not result:
+            raise BadReturnValueError("failed to get DisplayBrightness")
+        return (await result.py(dict))["Brightness"]
 
     async def set_brightness(self, value: float) -> None:
         """Set the display brightness in the range 0.0-1.0.
 
         ```python
-        p.load_framework("CoreBrightness")  # the subsystem does not load it
         p.backlight.set_brightness(0.5)
         ```
         """
@@ -28839,8 +29126,9 @@ get_brightness() -> float
 
 Return the display brightness in the range 0.0-1.0.
 
+Raises BadReturnValueError when the device reports no brightness (e.g. a VM without a backlight).
+
 ```
-p.load_framework("CoreBrightness")  # the subsystem does not load it
 p.backlight.get_brightness()
 ```
 
@@ -28850,18 +29138,18 @@ Source code in `src/rpcclient/rpcclient/clients/ios/subsystems/backlight.py`
 async def get_brightness(self) -> float:
     """Return the display brightness in the range 0.0-1.0.
 
+    Raises BadReturnValueError when the device reports no brightness (e.g. a VM without a backlight).
+
     ```python
-    p.load_framework("CoreBrightness")  # the subsystem does not load it
     p.backlight.get_brightness()
     ```
     """
-    return (
-        await (
-            await (await self._get_brightness()).objc_call(
-                "copyPropertyForKey:", await self._client.cf("DisplayBrightness")
-            )
-        ).py(dict)
-    )["Brightness"]
+    result = await (await self._get_brightness()).objc_call(
+        "copyPropertyForKey:", await self._client.cf("DisplayBrightness")
+    )
+    if not result:
+        raise BadReturnValueError("failed to get DisplayBrightness")
+    return (await result.py(dict))["Brightness"]
 ````
 
 #### set_brightness
@@ -28873,7 +29161,6 @@ set_brightness(value: float) -> None
 Set the display brightness in the range 0.0-1.0.
 
 ```
-p.load_framework("CoreBrightness")  # the subsystem does not load it
 p.backlight.set_brightness(0.5)
 ```
 
@@ -28884,7 +29171,6 @@ async def set_brightness(self, value: float) -> None:
     """Set the display brightness in the range 0.0-1.0.
 
     ```python
-    p.load_framework("CoreBrightness")  # the subsystem does not load it
     p.backlight.set_brightness(0.5)
     ```
     """
@@ -30306,23 +30592,23 @@ class AXElement(AbstractSymbol, ClientBound["IosClient[DarwinSymbolT_co]"], Gene
         assert result is not None
         return result
 
-    async def identifier(self) -> str:
+    async def identifier(self) -> str | None:
         """Return the element identifier.
 
         ```python
         p.accessibility.primary_app().first_element().identifier()
         ```
         """
-        return await (await self.objc_call("identifier")).py(str)
+        return await (await self.objc_call("identifier")).py((str, NoneType))
 
-    async def url(self) -> str:
+    async def url(self) -> str | None:
         """Return the element URL.
 
         ```python
         p.accessibility.primary_app().first_element().url()
         ```
         """
-        return await (await self.objc_call("url")).py(str)
+        return await (await self.objc_call("url")).py((str, NoneType))
 
     async def path(self) -> DarwinSymbolT_co:
         """Return the element path object.
@@ -30352,25 +30638,25 @@ class AXElement(AbstractSymbol, ClientBound["IosClient[DarwinSymbolT_co]"], Gene
             print(element.label())
         ```
         """
-        return await (await self.objc_call("label")).py(str)
+        return await (await self.objc_call("label")).py((str, NoneType))
 
-    async def value(self) -> str:
+    async def value(self) -> str | None:
         """Return the element value.
 
         ```python
         p.accessibility.primary_app().first_element().value()
         ```
         """
-        return await (await self.objc_call("value")).py(str)
+        return await (await self.objc_call("value")).py((str, NoneType))
 
-    async def bundle_identifier(self) -> str:
+    async def bundle_identifier(self) -> str | None:
         """Return the owning app bundle identifier.
 
         ```python
         p.accessibility.primary_app().bundle_identifier()
         ```
         """
-        return await (await self.objc_call("bundleId")).py(str)
+        return await (await self.objc_call("bundleId")).py((str, NoneType))
 
     async def pid(self) -> int:
         """Return the owning process ID.
@@ -30379,16 +30665,16 @@ class AXElement(AbstractSymbol, ClientBound["IosClient[DarwinSymbolT_co]"], Gene
         p.accessibility.primary_app().pid()
         ```
         """
-        return (await self.objc_call("pid")).c_uint16
+        return (await self.objc_call("pid")).c_int32
 
-    async def process_name(self) -> str:
+    async def process_name(self) -> str | None:
         """Return the owning process name.
 
         ```python
         p.accessibility.primary_app().process_name()
         ```
         """
-        return await (await self.objc_call("processName")).py(str)
+        return await (await self.objc_call("processName")).py((str, NoneType))
 
     async def screen_locked(self) -> bool:
         """Return True if the screen is locked.
@@ -30830,7 +31116,7 @@ async def last_element(self) -> Self:
 #### identifier
 
 ```
-identifier() -> str
+identifier() -> str | None
 ```
 
 Return the element identifier.
@@ -30842,20 +31128,20 @@ p.accessibility.primary_app().first_element().identifier()
 Source code in `src/rpcclient/rpcclient/clients/ios/subsystems/accessibility.py`
 
 ````
-async def identifier(self) -> str:
+async def identifier(self) -> str | None:
     """Return the element identifier.
 
     ```python
     p.accessibility.primary_app().first_element().identifier()
     ```
     """
-    return await (await self.objc_call("identifier")).py(str)
+    return await (await self.objc_call("identifier")).py((str, NoneType))
 ````
 
 #### url
 
 ```
-url() -> str
+url() -> str | None
 ```
 
 Return the element URL.
@@ -30867,14 +31153,14 @@ p.accessibility.primary_app().first_element().url()
 Source code in `src/rpcclient/rpcclient/clients/ios/subsystems/accessibility.py`
 
 ````
-async def url(self) -> str:
+async def url(self) -> str | None:
     """Return the element URL.
 
     ```python
     p.accessibility.primary_app().first_element().url()
     ```
     """
-    return await (await self.objc_call("url")).py(str)
+    return await (await self.objc_call("url")).py((str, NoneType))
 ````
 
 #### path
@@ -30954,13 +31240,13 @@ async def label(self) -> str | None:
         print(element.label())
     ```
     """
-    return await (await self.objc_call("label")).py(str)
+    return await (await self.objc_call("label")).py((str, NoneType))
 ````
 
 #### value
 
 ```
-value() -> str
+value() -> str | None
 ```
 
 Return the element value.
@@ -30972,20 +31258,20 @@ p.accessibility.primary_app().first_element().value()
 Source code in `src/rpcclient/rpcclient/clients/ios/subsystems/accessibility.py`
 
 ````
-async def value(self) -> str:
+async def value(self) -> str | None:
     """Return the element value.
 
     ```python
     p.accessibility.primary_app().first_element().value()
     ```
     """
-    return await (await self.objc_call("value")).py(str)
+    return await (await self.objc_call("value")).py((str, NoneType))
 ````
 
 #### bundle_identifier
 
 ```
-bundle_identifier() -> str
+bundle_identifier() -> str | None
 ```
 
 Return the owning app bundle identifier.
@@ -30997,14 +31283,14 @@ p.accessibility.primary_app().bundle_identifier()
 Source code in `src/rpcclient/rpcclient/clients/ios/subsystems/accessibility.py`
 
 ````
-async def bundle_identifier(self) -> str:
+async def bundle_identifier(self) -> str | None:
     """Return the owning app bundle identifier.
 
     ```python
     p.accessibility.primary_app().bundle_identifier()
     ```
     """
-    return await (await self.objc_call("bundleId")).py(str)
+    return await (await self.objc_call("bundleId")).py((str, NoneType))
 ````
 
 #### pid
@@ -31029,13 +31315,13 @@ async def pid(self) -> int:
     p.accessibility.primary_app().pid()
     ```
     """
-    return (await self.objc_call("pid")).c_uint16
+    return (await self.objc_call("pid")).c_int32
 ````
 
 #### process_name
 
 ```
-process_name() -> str
+process_name() -> str | None
 ```
 
 Return the owning process name.
@@ -31047,14 +31333,14 @@ p.accessibility.primary_app().process_name()
 Source code in `src/rpcclient/rpcclient/clients/ios/subsystems/accessibility.py`
 
 ````
-async def process_name(self) -> str:
+async def process_name(self) -> str | None:
     """Return the owning process name.
 
     ```python
     p.accessibility.primary_app().process_name()
     ```
     """
-    return await (await self.objc_call("processName")).py(str)
+    return await (await self.objc_call("processName")).py((str, NoneType))
 ````
 
 #### screen_locked
@@ -32049,12 +32335,12 @@ class ScreenCapture(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSy
 
     def __init__(self, client: "IosClient[DarwinSymbolT_co]") -> None:
         self._client = client
+        self._client.load_framework_lazy("QuartzCore")
 
     async def main_display(self) -> DarwinSymbolT_co:
         """Return the main CADisplay instance.
 
         ```python
-        p.load_framework("QuartzCore")  # the subsystem does not load it
         p.screen_capture.main_display().objc_call("name").py()  # 'LCD'
         ```
         """
@@ -32063,24 +32349,25 @@ class ScreenCapture(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSy
     async def bounds(self) -> CGRect:
         """Return the main display bounds.
 
-        `x0`/`y0` are the origin; `x1`/`y1` hold the width and height, in pixels.
+        `x0`/`y0` are the origin and `x1`/`y1` the opposite corner, in pixels. The origin of the main display is
+        (0, 0), so `x1`/`y1` are also its width and height.
 
         ```python
-        p.load_framework("QuartzCore")  # the subsystem does not load it
         p.screen_capture.bounds()  # e.g. CGRect(x0=0.0, y0=0.0, x1=1290.0, y1=2796.0)
         ```
         """
         result = await (await type(self).main_display(self)).objc_call_raw("bounds")
-        return CGRect(x0=result.d0, y0=result.d1, x1=result.d2, y1=result.d3)
+        # -[CADisplay bounds] is a CGRect: origin (d0, d1), size (d2, d3)
+        return CGRect(x0=result.d0, y0=result.d1, x1=result.d0 + result.d2, y1=result.d1 + result.d3)
 
     async def screenshot(self) -> bytes:
         """Return a PNG screenshot of the current screen.
 
         ```python
-        p.load_framework("UIKit")  # the subsystem does not load it
         open("/tmp/screen.png", "wb").write(p.screen_capture.screenshot())
         ```
         """
+        await self._client.load_framework("UIKit")
         return await (
             await self._client.symbols.UIImagePNGRepresentation(await self._client.symbols._UICreateScreenUIImage())
         ).py(bytes)
@@ -32095,7 +32382,6 @@ main_display() -> DarwinSymbolT_co
 Return the main CADisplay instance.
 
 ```
-p.load_framework("QuartzCore")  # the subsystem does not load it
 p.screen_capture.main_display().objc_call("name").py()  # 'LCD'
 ```
 
@@ -32106,7 +32392,6 @@ async def main_display(self) -> DarwinSymbolT_co:
     """Return the main CADisplay instance.
 
     ```python
-    p.load_framework("QuartzCore")  # the subsystem does not load it
     p.screen_capture.main_display().objc_call("name").py()  # 'LCD'
     ```
     """
@@ -32121,10 +32406,9 @@ bounds() -> CGRect
 
 Return the main display bounds.
 
-`x0`/`y0` are the origin; `x1`/`y1` hold the width and height, in pixels.
+`x0`/`y0` are the origin and `x1`/`y1` the opposite corner, in pixels. The origin of the main display is (0, 0), so `x1`/`y1` are also its width and height.
 
 ```
-p.load_framework("QuartzCore")  # the subsystem does not load it
 p.screen_capture.bounds()  # e.g. CGRect(x0=0.0, y0=0.0, x1=1290.0, y1=2796.0)
 ```
 
@@ -32134,15 +32418,16 @@ Source code in `src/rpcclient/rpcclient/clients/ios/subsystems/screen_capture.py
 async def bounds(self) -> CGRect:
     """Return the main display bounds.
 
-    `x0`/`y0` are the origin; `x1`/`y1` hold the width and height, in pixels.
+    `x0`/`y0` are the origin and `x1`/`y1` the opposite corner, in pixels. The origin of the main display is
+    (0, 0), so `x1`/`y1` are also its width and height.
 
     ```python
-    p.load_framework("QuartzCore")  # the subsystem does not load it
     p.screen_capture.bounds()  # e.g. CGRect(x0=0.0, y0=0.0, x1=1290.0, y1=2796.0)
     ```
     """
     result = await (await type(self).main_display(self)).objc_call_raw("bounds")
-    return CGRect(x0=result.d0, y0=result.d1, x1=result.d2, y1=result.d3)
+    # -[CADisplay bounds] is a CGRect: origin (d0, d1), size (d2, d3)
+    return CGRect(x0=result.d0, y0=result.d1, x1=result.d0 + result.d2, y1=result.d1 + result.d3)
 ````
 
 #### screenshot
@@ -32154,7 +32439,6 @@ screenshot() -> bytes
 Return a PNG screenshot of the current screen.
 
 ```
-p.load_framework("UIKit")  # the subsystem does not load it
 open("/tmp/screen.png", "wb").write(p.screen_capture.screenshot())
 ```
 
@@ -32165,10 +32449,10 @@ async def screenshot(self) -> bytes:
     """Return a PNG screenshot of the current screen.
 
     ```python
-    p.load_framework("UIKit")  # the subsystem does not load it
     open("/tmp/screen.png", "wb").write(p.screen_capture.screenshot())
     ```
     """
+    await self._client.load_framework("UIKit")
     return await (
         await self._client.symbols.UIImagePNGRepresentation(await self._client.symbols._UICreateScreenUIImage())
     ).py(bytes)

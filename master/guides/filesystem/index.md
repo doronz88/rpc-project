@@ -68,7 +68,7 @@ p.fs.pull('/var/mobile/Library/Preferences/com.apple.springboard.plist', '/tmp/'
 p.fs.pull('/var/mobile/Media/DCIM', '/tmp/dcim', recursive=True)
 ```
 
-Directories are skipped unless `recursive=True`; a copied directory lands inside the destination as `<dest>/<name>`. Existing destination files are **not** overwritten unless you pass `force=True`.
+Directories are skipped unless `recursive=True`; a copied directory lands inside the destination as `<dest>/<name>`. Existing destination files are **not** overwritten unless you pass `force=True`. Symbolic links are copied as links, with their target unchanged.
 
 To edit a remote file with local tools, `remote_file()` pulls it into a local temporary directory, yields the local `Path`, and pushes it back (with `force=True`) when the block exits:
 
@@ -109,7 +109,8 @@ p.fs.mkdir('/tmp/work', exist_ok=True)
 p.fs.touch('/tmp/work/empty.txt')                    # mode=0o666, exist_ok=True
 p.fs.rename('/tmp/work/empty.txt', '/tmp/work/a/empty.txt')
 p.fs.remove('/tmp/work/a/empty.txt')
-p.fs.remove('/tmp/work', recursive=True)             # force=True ignores errors
+p.fs.remove('/tmp/work', recursive=True)             # force=True ignores errors and a missing path;
+                                                     # symlinks are removed, not followed
 p.fs.truncate('/tmp/work/log.txt', 0)                # shrink or extend to a length
 p.fs.mkfifo('/tmp/work/pipe')                        # named pipe, mode=0o666
 ```

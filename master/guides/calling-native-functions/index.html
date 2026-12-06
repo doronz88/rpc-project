@@ -1196,28 +1196,26 @@ is a <code>SymbolsJar</code> — a <code>dict</code> wrapper over all exported s
 <a id="__codelineno-3-22" name="__codelineno-3-22" href="#__codelineno-3-22"></a><span class="n">p</span><span class="o">.</span><span class="n">load_all_libraries</span><span class="p">()</span>
 </code></pre></div>
 <h3 id="autorelease-pools">Autorelease pools<a class="headerlink" href="#autorelease-pools" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="c1"># create an autorelease pool context, drained at the end</span>
-<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="n">pool_ctx</span> <span class="o">=</span> <span class="n">p</span><span class="o">.</span><span class="n">create_autorelease_pool_ctx</span><span class="p">()</span>
-<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="c1"># ... do stuff ...</span>
-<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="n">pool_ctx</span><span class="o">.</span><span class="n">drain</span><span class="p">()</span>
-<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>
-<a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="c1"># same, as a context manager</span>
-<a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a><span class="k">with</span> <span class="n">p</span><span class="o">.</span><span class="n">create_autorelease_pool_ctx</span><span class="p">()</span> <span class="k">as</span> <span class="n">pool_ctx</span><span class="p">:</span>
-<a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a>    <span class="o">...</span>  <span class="c1"># do stuff</span>
-<a id="__codelineno-4-9" name="__codelineno-4-9" href="#__codelineno-4-9"></a>
-<a id="__codelineno-4-10" name="__codelineno-4-10" href="#__codelineno-4-10"></a><span class="c1"># iterate over all currently existing autorelease pools and their objects</span>
-<a id="__codelineno-4-11" name="__codelineno-4-11" href="#__codelineno-4-11"></a><span class="k">for</span> <span class="n">pool</span> <span class="ow">in</span> <span class="n">p</span><span class="o">.</span><span class="n">get_autorelease_pools</span><span class="p">():</span>
-<a id="__codelineno-4-12" name="__codelineno-4-12" href="#__codelineno-4-12"></a>    <span class="k">for</span> <span class="n">obj</span> <span class="ow">in</span> <span class="n">pool</span><span class="p">:</span>
-<a id="__codelineno-4-13" name="__codelineno-4-13" href="#__codelineno-4-13"></a>        <span class="o">...</span>  <span class="c1"># do stuff with objects</span>
+<p>The pool is pushed when the <code>async with</code> block is entered and drained when it is left. A cell with
+<code>async with</code> is not rewritten by the console, so write <code>await</code> on every call in it yourself:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="k">async</span> <span class="k">with</span> <span class="k">await</span> <span class="n">p</span><span class="o">.</span><span class="n">create_autorelease_pool_ctx</span><span class="p">()</span> <span class="k">as</span> <span class="n">pool_ctx</span><span class="p">:</span>
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>    <span class="n">temp</span> <span class="o">=</span> <span class="k">await</span> <span class="n">p</span><span class="o">.</span><span class="n">cf</span><span class="p">(</span><span class="s1">'temp'</span><span class="p">)</span>                       <span class="c1"># autoreleased into the pool</span>
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>    <span class="nb">print</span><span class="p">(</span><span class="k">await</span> <span class="n">pool_ctx</span><span class="o">.</span><span class="n">get_autorelease_pool</span><span class="p">())</span>    <span class="c1"># &lt;AutoreleasePool 0x... contains 1 objects&gt;</span>
+<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>    <span class="k">await</span> <span class="n">pool_ctx</span><span class="o">.</span><span class="n">drain</span><span class="p">()</span>                          <span class="c1"># optional: drain before the block ends</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="c1"># iterate over all currently existing autorelease pools and their objects</span>
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="k">for</span> <span class="n">pool</span> <span class="ow">in</span> <span class="n">p</span><span class="o">.</span><span class="n">get_autorelease_pools</span><span class="p">():</span>
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>    <span class="k">for</span> <span class="n">obj</span> <span class="ow">in</span> <span class="n">pool</span><span class="p">:</span>
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>        <span class="o">...</span>  <span class="c1"># do stuff with objects</span>
 </code></pre></div>
 <h3 id="run-loop-and-threading">Run loop and threading<a class="headerlink" href="#run-loop-and-threading" title="Permanent link">&para;</a></h3>
 <p>On Apple targets the server pumps the main thread's run loop for the lifetime of the connection and
 serves your requests on a dedicated thread. Anything driven by the main run loop or the main dispatch
 queue - blocks dispatched to the main queue, run loop timers and sources, framework callbacks and
 notifications - keeps making progress while you work:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="n">main_run_loop</span> <span class="o">=</span> <span class="n">p</span><span class="o">.</span><span class="n">symbols</span><span class="o">.</span><span class="n">CFRunLoopGetMain</span><span class="p">()</span>
-<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="c1"># the main run loop is up and waiting for work, not blocked serving you</span>
-<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="n">p</span><span class="o">.</span><span class="n">symbols</span><span class="o">.</span><span class="n">CFRunLoopIsWaiting</span><span class="p">(</span><span class="n">main_run_loop</span><span class="p">)</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="n">main_run_loop</span> <span class="o">=</span> <span class="n">p</span><span class="o">.</span><span class="n">symbols</span><span class="o">.</span><span class="n">CFRunLoopGetMain</span><span class="p">()</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="c1"># the main run loop is up and waiting for work, not blocked serving you</span>
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="n">p</span><span class="o">.</span><span class="n">symbols</span><span class="o">.</span><span class="n">CFRunLoopIsWaiting</span><span class="p">(</span><span class="n">main_run_loop</span><span class="p">)</span>
 </code></pre></div>
 <p>There is no need to run a loop yourself; calling <code>CFRunLoopRun()</code> over RPC only hangs your own
 session, since it never returns.</p>

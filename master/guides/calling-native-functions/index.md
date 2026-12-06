@@ -84,16 +84,16 @@ p.load_all_libraries()
 
 ### Autorelease pools
 
+The pool is pushed when the `async with` block is entered and drained when it is left. A cell with `async with` is not rewritten by the console, so write `await` on every call in it yourself:
+
 ```
-# create an autorelease pool context, drained at the end
-pool_ctx = p.create_autorelease_pool_ctx()
-# ... do stuff ...
-pool_ctx.drain()
+async with await p.create_autorelease_pool_ctx() as pool_ctx:
+    temp = await p.cf('temp')                       # autoreleased into the pool
+    print(await pool_ctx.get_autorelease_pool())    # <AutoreleasePool 0x... contains 1 objects>
+    await pool_ctx.drain()                          # optional: drain before the block ends
+```
 
-# same, as a context manager
-with p.create_autorelease_pool_ctx() as pool_ctx:
-    ...  # do stuff
-
+```
 # iterate over all currently existing autorelease pools and their objects
 for pool in p.get_autorelease_pools():
     for obj in pool:
