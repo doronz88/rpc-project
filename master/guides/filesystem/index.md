@@ -1,6 +1,6 @@
 # Filesystem
 
-The `fs` subsystem (`p.fs`) works with the target's filesystem: listing and walking directories, reading and writing files, copying files between your machine and the target, and changing permissions, ownership and links. On Darwin targets it also covers extended attributes, file flags and `statfs`.
+The `fs` subsystem (`p.fs`) works with the target's filesystem: listing and walking directories, reading and writing files, copying files between your machine and the target, and changing permissions, ownership and links. On Darwin targets it also covers extended attributes, file flags `statfs`, the mount table, clones and data protection classes.
 
 Console vs. scripts
 
@@ -87,7 +87,11 @@ p.fs.lstat('/var/mobile/Documents/link')             # does not follow symlinks
 p.fs.is_file('/var/mobile/Documents/notes.txt')
 p.fs.accessible('/var/root')                         # access(path, R_OK) == 0
 p.fs.realpath('/tmp/../var/mobile')
+p.fs.du('/var/mobile/Documents')                     # bytes allocated to the path and everything under it
+p.fs.utime('/tmp/tool', atime, mtime)                # seconds since the epoch
 ```
+
+An open `File` has `stat()` (an `fstat()` of its descriptor), `truncate(length)` and a raw `fcntl(cmd, arg)`.
 
 `chmod()` and `chown()` take an optional `recursive=True`, which applies the change to every path under a directory. Pass `-1` to `chown()` to leave the uid or gid unchanged:
 
@@ -106,6 +110,8 @@ p.fs.touch('/tmp/work/empty.txt')                    # mode=0o666, exist_ok=True
 p.fs.rename('/tmp/work/empty.txt', '/tmp/work/a/empty.txt')
 p.fs.remove('/tmp/work/a/empty.txt')
 p.fs.remove('/tmp/work', recursive=True)             # force=True ignores errors
+p.fs.truncate('/tmp/work/log.txt', 0)                # shrink or extend to a length
+p.fs.mkfifo('/tmp/work/pipe')                        # named pipe, mode=0o666
 ```
 
 For scratch space, `remote_temp_dir()` creates a uniquely named directory (under `/tmp` by default) and removes it with its contents when the block exits:
@@ -127,7 +133,7 @@ p.fs.readlink('/tmp/notes', absolute=False)    # the raw link contents
 
 ## Remote paths
 
-`remote_path()` returns a `RemotePath`, a `PurePosixPath` bound to the client. Path arithmetic is local; filesystem methods such as `exists()`, `is_dir()`, `stat()`, `read_bytes()`, `write_bytes()`, `mkdir()`, `touch()`, `remove()` and `chmod()` run on the target. Any `fs` method accepts a `RemotePath` wherever it takes a path.
+`remote_path()` returns a `RemotePath`, a `PurePosixPath` bound to the client. Path arithmetic is local; filesystem methods such as `exists()`, `is_dir()`, `is_file()`, `is_symlink()`, `stat()`, `open()`, `read_bytes()`, `read_text()`, `write_bytes()`, `write_text()`, `mkdir()`, `touch()`, `rename()`, `unlink()`, `rmdir()`, `remove()` and `chmod()` run on the target. Any `fs` method accepts a `RemotePath` wherever it takes a path.
 
 ```
 docs = p.fs.remote_path('/var/mobile/Documents')
@@ -168,6 +174,23 @@ p.fs.entitlements('/usr/libexec/trustd')             # {'application-identifier'
 ```
 vfs = p.fs.statfs('/var/mobile')
 vfs.f_mntonname, vfs.f_fstypename, vfs.f_bavail * vfs.f_bsize
+[(m.f_mntonname, m.f_mntfromname) for m in p.fs.mounts()]    # the same struct, for every mount
+```
+
+`clonefile()` makes a copy-on-write clone on the same APFS volume, and `copyfile()` copies a file with its metadata, both without moving the data through your machine:
+
+```
+from rpcclient.clients.darwin.subsystems.fs import COPYFILE_ALL, COPYFILE_RECURSIVE
+
+p.fs.clonefile('/var/mobile/big.db', '/var/mobile/big.db.bak')
+p.fs.copyfile('/var/mobile/Documents', '/tmp/Documents', COPYFILE_ALL | COPYFILE_RECURSIVE)
+```
+
+On iOS, a file's data protection class decides when it can be read (1 is class A, readable only while unlocked; 4 is class D, always readable):
+
+```
+p.fs.get_protection_class('/var/mobile/Documents/notes.txt')     # 3
+p.fs.set_protection_class('/var/mobile/Documents/notes.txt', 4)
 ```
 
 See also: [Core API reference](https://doronz88.github.io/rpc-project/latest/api/core/index.md), [Darwin API reference](https://doronz88.github.io/rpc-project/latest/api/darwin/#filesystem), [Mounting in Finder (WebDAV)](https://doronz88.github.io/rpc-project/latest/guides/mounting-webdav/index.md).

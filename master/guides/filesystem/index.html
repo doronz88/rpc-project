@@ -1204,7 +1204,7 @@
 <p>The <code>fs</code> subsystem (<code>p.fs</code>) works with the target's filesystem: listing and walking directories,
 reading and writing files, copying files between your machine and the target, and changing
 permissions, ownership and links. On Darwin targets it also covers extended attributes, file flags
-and <code>statfs</code>.</p>
+<code>statfs</code>, the mount table, clones and data protection classes.</p>
 <div class="admonition note">
 <p class="admonition-title">Console vs. scripts</p>
 <p>The examples below are written for the interactive console, where <code>smart_await</code> awaits each
@@ -1274,7 +1274,11 @@ yields the local <code>Path</code>, and pushes it back (with <code>force=True</c
 <a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="n">p</span><span class="o">.</span><span class="n">fs</span><span class="o">.</span><span class="n">is_file</span><span class="p">(</span><span class="s1">'/var/mobile/Documents/notes.txt'</span><span class="p">)</span>
 <a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="n">p</span><span class="o">.</span><span class="n">fs</span><span class="o">.</span><span class="n">accessible</span><span class="p">(</span><span class="s1">'/var/root'</span><span class="p">)</span>                         <span class="c1"># access(path, R_OK) == 0</span>
 <a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a><span class="n">p</span><span class="o">.</span><span class="n">fs</span><span class="o">.</span><span class="n">realpath</span><span class="p">(</span><span class="s1">'/tmp/../var/mobile'</span><span class="p">)</span>
+<a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a><span class="n">p</span><span class="o">.</span><span class="n">fs</span><span class="o">.</span><span class="n">du</span><span class="p">(</span><span class="s1">'/var/mobile/Documents'</span><span class="p">)</span>                     <span class="c1"># bytes allocated to the path and everything under it</span>
+<a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a><span class="n">p</span><span class="o">.</span><span class="n">fs</span><span class="o">.</span><span class="n">utime</span><span class="p">(</span><span class="s1">'/tmp/tool'</span><span class="p">,</span> <span class="n">atime</span><span class="p">,</span> <span class="n">mtime</span><span class="p">)</span>                <span class="c1"># seconds since the epoch</span>
 </code></pre></div>
+<p>An open <code>File</code> has <code>stat()</code> (an <code>fstat()</code> of its descriptor), <code>truncate(length)</code> and a raw
+<code>fcntl(cmd, arg)</code>.</p>
 <p><code>chmod()</code> and <code>chown()</code> take an optional <code>recursive=True</code>, which applies the change to every path
 under a directory. Pass <code>-1</code> to <code>chown()</code> to leave the uid or gid unchanged:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="n">p</span><span class="o">.</span><span class="n">fs</span><span class="o">.</span><span class="n">chmod</span><span class="p">(</span><span class="s1">'/tmp/tool'</span><span class="p">,</span> <span class="mo">0o755</span><span class="p">)</span>
@@ -1288,6 +1292,8 @@ under a directory. Pass <code>-1</code> to <code>chown()</code> to leave the uid
 <a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="n">p</span><span class="o">.</span><span class="n">fs</span><span class="o">.</span><span class="n">rename</span><span class="p">(</span><span class="s1">'/tmp/work/empty.txt'</span><span class="p">,</span> <span class="s1">'/tmp/work/a/empty.txt'</span><span class="p">)</span>
 <a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a><span class="n">p</span><span class="o">.</span><span class="n">fs</span><span class="o">.</span><span class="n">remove</span><span class="p">(</span><span class="s1">'/tmp/work/a/empty.txt'</span><span class="p">)</span>
 <a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a><span class="n">p</span><span class="o">.</span><span class="n">fs</span><span class="o">.</span><span class="n">remove</span><span class="p">(</span><span class="s1">'/tmp/work'</span><span class="p">,</span> <span class="n">recursive</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>             <span class="c1"># force=True ignores errors</span>
+<a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a><span class="n">p</span><span class="o">.</span><span class="n">fs</span><span class="o">.</span><span class="n">truncate</span><span class="p">(</span><span class="s1">'/tmp/work/log.txt'</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span>                <span class="c1"># shrink or extend to a length</span>
+<a id="__codelineno-9-8" name="__codelineno-9-8" href="#__codelineno-9-8"></a><span class="n">p</span><span class="o">.</span><span class="n">fs</span><span class="o">.</span><span class="n">mkfifo</span><span class="p">(</span><span class="s1">'/tmp/work/pipe'</span><span class="p">)</span>                        <span class="c1"># named pipe, mode=0o666</span>
 </code></pre></div>
 <p>For scratch space, <code>remote_temp_dir()</code> creates a uniquely named directory (under <code>/tmp</code> by
 default) and removes it with its contents when the block exits:</p>
@@ -1303,8 +1309,9 @@ default) and removes it with its contents when the block exits:</p>
 </code></pre></div>
 <h2 id="remote-paths">Remote paths<a class="headerlink" href="#remote-paths" title="Permanent link">&para;</a></h2>
 <p><code>remote_path()</code> returns a <code>RemotePath</code>, a <code>PurePosixPath</code> bound to the client. Path arithmetic is
-local; filesystem methods such as <code>exists()</code>, <code>is_dir()</code>, <code>stat()</code>, <code>read_bytes()</code>,
-<code>write_bytes()</code>, <code>mkdir()</code>, <code>touch()</code>, <code>remove()</code> and <code>chmod()</code> run on the target. Any <code>fs</code> method
+local; filesystem methods such as <code>exists()</code>, <code>is_dir()</code>, <code>is_file()</code>, <code>is_symlink()</code>, <code>stat()</code>,
+<code>open()</code>, <code>read_bytes()</code>, <code>read_text()</code>, <code>write_bytes()</code>, <code>write_text()</code>, <code>mkdir()</code>, <code>touch()</code>,
+<code>rename()</code>, <code>unlink()</code>, <code>rmdir()</code>, <code>remove()</code> and <code>chmod()</code> run on the target. Any <code>fs</code> method
 accepts a <code>RemotePath</code> wherever it takes a path.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="n">docs</span> <span class="o">=</span> <span class="n">p</span><span class="o">.</span><span class="n">fs</span><span class="o">.</span><span class="n">remote_path</span><span class="p">(</span><span class="s1">'/var/mobile/Documents'</span><span class="p">)</span>
 <a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a><span class="n">notes</span> <span class="o">=</span> <span class="n">docs</span> <span class="o">/</span> <span class="s1">'notes.txt'</span>
@@ -1333,6 +1340,19 @@ Security.framework (<code>{}</code> if it has none):</p>
 <p><code>statfs()</code> describes the volume a path lives on:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="n">vfs</span> <span class="o">=</span> <span class="n">p</span><span class="o">.</span><span class="n">fs</span><span class="o">.</span><span class="n">statfs</span><span class="p">(</span><span class="s1">'/var/mobile'</span><span class="p">)</span>
 <a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a><span class="n">vfs</span><span class="o">.</span><span class="n">f_mntonname</span><span class="p">,</span> <span class="n">vfs</span><span class="o">.</span><span class="n">f_fstypename</span><span class="p">,</span> <span class="n">vfs</span><span class="o">.</span><span class="n">f_bavail</span> <span class="o">*</span> <span class="n">vfs</span><span class="o">.</span><span class="n">f_bsize</span>
+<a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a><span class="p">[(</span><span class="n">m</span><span class="o">.</span><span class="n">f_mntonname</span><span class="p">,</span> <span class="n">m</span><span class="o">.</span><span class="n">f_mntfromname</span><span class="p">)</span> <span class="k">for</span> <span class="n">m</span> <span class="ow">in</span> <span class="n">p</span><span class="o">.</span><span class="n">fs</span><span class="o">.</span><span class="n">mounts</span><span class="p">()]</span>    <span class="c1"># the same struct, for every mount</span>
+</code></pre></div>
+<p><code>clonefile()</code> makes a copy-on-write clone on the same APFS volume, and <code>copyfile()</code> copies a file
+with its metadata, both without moving the data through your machine:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">rpcclient.clients.darwin.subsystems.fs</span><span class="w"> </span><span class="kn">import</span> <span class="n">COPYFILE_ALL</span><span class="p">,</span> <span class="n">COPYFILE_RECURSIVE</span>
+<a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a>
+<a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a><span class="n">p</span><span class="o">.</span><span class="n">fs</span><span class="o">.</span><span class="n">clonefile</span><span class="p">(</span><span class="s1">'/var/mobile/big.db'</span><span class="p">,</span> <span class="s1">'/var/mobile/big.db.bak'</span><span class="p">)</span>
+<a id="__codelineno-17-4" name="__codelineno-17-4" href="#__codelineno-17-4"></a><span class="n">p</span><span class="o">.</span><span class="n">fs</span><span class="o">.</span><span class="n">copyfile</span><span class="p">(</span><span class="s1">'/var/mobile/Documents'</span><span class="p">,</span> <span class="s1">'/tmp/Documents'</span><span class="p">,</span> <span class="n">COPYFILE_ALL</span> <span class="o">|</span> <span class="n">COPYFILE_RECURSIVE</span><span class="p">)</span>
+</code></pre></div>
+<p>On iOS, a file's data protection class decides when it can be read (1 is class A, readable only
+while unlocked; 4 is class D, always readable):</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="n">p</span><span class="o">.</span><span class="n">fs</span><span class="o">.</span><span class="n">get_protection_class</span><span class="p">(</span><span class="s1">'/var/mobile/Documents/notes.txt'</span><span class="p">)</span>     <span class="c1"># 3</span>
+<a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a><span class="n">p</span><span class="o">.</span><span class="n">fs</span><span class="o">.</span><span class="n">set_protection_class</span><span class="p">(</span><span class="s1">'/var/mobile/Documents/notes.txt'</span><span class="p">,</span> <span class="mi">4</span><span class="p">)</span>
 </code></pre></div>
 <p>See also: <a href="../../api/core/">Core API reference</a>, <a href="../../api/darwin/#filesystem">Darwin API reference</a>,
 <a href="../mounting-webdav/">Mounting in Finder (WebDAV)</a>.</p>
