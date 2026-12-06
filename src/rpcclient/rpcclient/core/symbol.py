@@ -9,15 +9,12 @@ from typing_extensions import Self
 
 from capstone import CS_ARCH_ARM64, CS_ARCH_X86, CS_MODE_64, CS_MODE_LITTLE_ENDIAN, Cs, CsInsn
 
-from rpcclient.core.structs.generic import Dl_info
+from rpcclient.core.structs.generic import DL_INFO_SIZE, Dl_info, RecordT, parse_dl_info
 from rpcclient.protos.rpc_pb2 import ARCH_ARM64
 from rpcclient.utils import readonly
 
 
 if TYPE_CHECKING:
-    from construct import Construct, Container
-    from construct.core import ParsedType
-
     from rpcclient.core.client import CoreClient, RemoteCallArg
 
 
@@ -154,9 +151,9 @@ class AbstractSymbol(int, abc.ABC):
         return ctypes.c_bool(self).value
 
     @abc.abstractmethod
-    async def get_dl_info(self) -> "Container": ...
+    async def get_dl_info(self) -> Dl_info: ...
 
-    async def dl_info(self) -> "Container":
+    async def dl_info(self) -> Dl_info:
         return await self.get_dl_info()
 
     async def name(self) -> str:
@@ -192,8 +189,9 @@ class AbstractSymbol(int, abc.ABC):
             "item assignment can't be awaited; use `await sym.setindex(index, value)` instead of `sym[index] = value`"
         )
 
-    async def parse(self, struct: "Construct[ParsedType, Any]") -> "ParsedType":
-        return struct.parse(await self.peek(struct.sizeof()))
+    async def parse(self, struct: type[RecordT]) -> RecordT:
+        """Parse a fixed-size record from this address."""
+        return struct.parse(await self.peek(struct.SIZE))
 
     def __add__(self, other) -> Self:
         try:
@@ -298,13 +296,11 @@ class Symbol(AbstractSymbol):
     def arch(self) -> object:
         return self._client.arch
 
-    async def get_dl_info(self) -> "Container":
-        dl_info = Dl_info(self._client)
-        sizeof = dl_info.sizeof()
-        async with self._client.safe_malloc(sizeof) as info:
+    async def get_dl_info(self) -> Dl_info:
+        async with self._client.safe_malloc(DL_INFO_SIZE) as info:
             if await self._client.symbols.dladdr(self, info) == 0:
                 await self._client.raise_errno_exception(f"failed to extract info for: {self}")
-            return dl_info.parse(await info.read(sizeof))
+            return await parse_dl_info(self._client, await info.peek(DL_INFO_SIZE))
 
     @property
     def endianness(self) -> str:

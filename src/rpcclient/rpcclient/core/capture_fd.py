@@ -69,8 +69,8 @@ class CaptureFD(Allocated["CoreClient[SymbolT_co]"], Generic[SymbolT_co]):
             async with self._client.safe_malloc(READ_SIZE) as buff:
                 read = READ_SIZE
                 while read == READ_SIZE:
-                    async with self._client.safe_malloc(pollfd.sizeof()) as pfds:
-                        await pfds.poke(pollfd.build({"fd": self._socket_pair[1], "events": POLLIN, "revents": 0}))
+                    async with self._client.safe_malloc(pollfd.SIZE) as pfds:
+                        await pfds.poke(pollfd(fd=self._socket_pair[1], events=POLLIN, revents=0).build())
                         if await self._client.symbols.poll(pfds, 1, 0) != 1:
                             return data
                     read = (await self._client.symbols.read(self._socket_pair[1], buff, READ_SIZE)).c_int32

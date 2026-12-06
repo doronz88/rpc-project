@@ -20,7 +20,7 @@ class Time(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_
 
     async def now(self) -> datetime:
         """get current time"""
-        async with self._client.safe_calloc(timeval.sizeof()) as current:
+        async with self._client.safe_calloc(timeval.SIZE) as current:
             await self._client.symbols.gettimeofday(current, 0)
             time_of_day = await current.parse(timeval)
         return datetime.fromtimestamp(time_of_day.tv_sec + (time_of_day.tv_usec / (10**6)))
@@ -28,8 +28,8 @@ class Time(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_
     async def set_current(self, new_time: datetime) -> None:
         """set current time"""
         await self._client.symbols.TMSetAutomaticTimeZoneEnabled(0)
-        async with self._client.safe_calloc(timeval.sizeof()) as current:
-            await current.poke(timeval.build({"tv_sec": int(new_time.timestamp()), "tv_usec": new_time.microsecond}))
+        async with self._client.safe_calloc(timeval.SIZE) as current:
+            await current.poke(timeval(tv_sec=int(new_time.timestamp()), tv_usec=new_time.microsecond).build())
             await self._client.symbols.settimeofday(current, 0)
 
     async def set_auto(self) -> None:

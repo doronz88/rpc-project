@@ -1,10 +1,9 @@
 from pathlib import PurePath
 from typing import TYPE_CHECKING, Generic
 
-from construct import Array, Container
-
 from rpcclient.clients.darwin._types import DarwinSymbolT_co
 from rpcclient.clients.darwin.structs import stat64, statfs64
+from rpcclient.core.structs.generic import parse_array
 from rpcclient.core.subsystems.fs import Fs
 from rpcclient.exceptions import BadReturnValueError
 
@@ -23,9 +22,9 @@ COPYFILE_RECURSIVE = 1 << 15
 COPYFILE_CLONE = 1 << 24  # clone when the filesystem can, copy otherwise
 
 
-async def do_stat(client: "DarwinClient[DarwinSymbol]", stat_name: str, filename: "str | PurePath | int") -> Container:
+async def do_stat(client: "DarwinClient[DarwinSymbol]", stat_name: str, filename: "str | PurePath | int") -> stat64:
     """Return a stat64 struct for a remote path (or a file descriptor, for fstat64)."""
-    async with client.safe_malloc(stat64.sizeof()) as buf:
+    async with client.safe_malloc(stat64.SIZE) as buf:
         err = await client.symbols[stat_name].call(filename, buf)
         if err != 0:
             await client.raise_errno_exception(f"failed to stat(): {filename}")
@@ -33,15 +32,15 @@ async def do_stat(client: "DarwinClient[DarwinSymbol]", stat_name: str, filename
 
 
 class DarwinFs(Fs["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
-    async def stat(self, path: str | PurePath) -> Container:
+    async def stat(self, path: str | PurePath) -> stat64:
         """Return stat64 info for a remote path."""
         return await do_stat(self._client, "stat64", path)
 
-    async def lstat(self, path: str | PurePath) -> Container:
+    async def lstat(self, path: str | PurePath) -> stat64:
         """Return lstat64 info for a remote path (does not follow symlinks)."""
         return await do_stat(self._client, "lstat64", path)
 
-    async def fstat(self, fd: int) -> Container:
+    async def fstat(self, fd: int) -> stat64:
         """Return stat64 info for a remote file descriptor."""
         return await do_stat(self._client, "fstat64", fd)
 
@@ -82,8 +81,8 @@ class DarwinFs(Fs["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
             result[k] = await self.getxattr(path, k)
         return result
 
-    async def statfs(self, path: str | PurePath) -> Container:
-        async with self._client.safe_malloc(statfs64.sizeof()) as buf:
+    async def statfs(self, path: str | PurePath) -> statfs64:
+        async with self._client.safe_malloc(statfs64.SIZE) as buf:
             if await self._client.symbols.statfs64(path, buf) != 0:
                 await self._client.raise_errno_exception(f"statfs failed for: {path}")
             return await buf.parse(statfs64)
@@ -112,15 +111,15 @@ class DarwinFs(Fs["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
                     if ref:
                         await symbols.CFRelease(ref)
 
-    async def mounts(self) -> list[Container]:
+    async def mounts(self) -> list[statfs64]:
         """Return the statfs of every mounted filesystem."""
         count = (await self._client.symbols.getfsstat64(0, 0, MNT_NOWAIT)).c_int32 + 8  # slack for new mounts
-        size = count * statfs64.sizeof()
+        size = count * statfs64.SIZE
         async with self._client.safe_malloc(size) as buf:
             count = (await self._client.symbols.getfsstat64(buf, size, MNT_NOWAIT)).c_int32
             if count < 0:
                 await self._client.raise_errno_exception("getfsstat failed")
-            return list(Array(count, statfs64).parse(await buf.peek(count * statfs64.sizeof())))
+            return parse_array(statfs64, await buf.peek(count * statfs64.SIZE))
 
     async def clonefile(self, src: str | PurePath, dst: str | PurePath, flags: int = 0) -> None:
         """Create `dst` as a copy-on-write clone of `src` (same APFS volume only)."""

@@ -143,7 +143,7 @@ t.resume()
 proc.backtraces()                # one Backtrace (with frames) per thread
 ```
 
-`t.set_state(state)` writes a register state built from a dict that has the same fields as `get_state()`.
+`t.set_state(state)` writes a register state: change the fields of what `get_state()` returned and pass it back.
 
 ### Symbols, Mach ports and memory graphs
 

@@ -1,27 +1,8 @@
-from typing import TYPE_CHECKING, Generic, TypeVar
-from typing_extensions import Self
+from dataclasses import dataclass, field
+from enum import IntFlag
+from typing import TYPE_CHECKING, Annotated, Any, TypeVar
 
-from construct import (
-    Bytes,
-    Container,
-    CString,
-    Default,
-    FlagsEnum,
-    FormatField,
-    Int8ul,
-    Int16sl,
-    Int16ub,
-    Int16ul,
-    Int32ub,
-    Int32ul,
-    Int64sl,
-    Int64ul,
-    PaddedString,
-    Padding,
-    Pointer,
-    Struct,
-    this,
-)
+from bytestruct import BinaryStruct, Bytes, Format, PaddedString, i16, i64, u8, u16, u16be, u32, u32be, u64
 
 from rpcclient.core.structs.consts import AF_INET, AF_INET6, AF_UNIX
 
@@ -31,130 +12,145 @@ if TYPE_CHECKING:
     from rpcclient.core.symbols_jar import Symbol
 
 SymbolT_co = TypeVar("SymbolT_co", bound="Symbol", covariant=True)
+RecordT = TypeVar("RecordT", bound=BinaryStruct)
 
 UNIX_PATH_MAX = 104
 
-u_char = Int8ul
-uint8_t = Int8ul
-short = Int16sl
-u_short = Int16ul
-uint32_t = Int32ul
-uint64_t = Int64ul
+u_char = u8
+uint8_t = u8
+short = i16
+u_short = u16
+uint32_t = u32
+uint64_t = u64
 u_int32_t = uint32_t
-uid_t = Int32ul
-gid_t = Int32ul
-time_t = Int32ul
-long = Int64sl
-mode_t = Int16ul
-in_addr = Bytes(4)
-in6_addr = Bytes(16)
-
-sockaddr_in = Struct(
-    "sin_family" / Default(Int16sl, AF_INET),
-    "sin_port" / Int16ub,
-    "sin_addr" / in_addr,
-    "sin_zero" / Default(Bytes(8), b"\x00" * 8),
-)
-
-sockaddr_in6 = Struct(
-    "sin6_family" / Default(Int16sl, AF_INET6),
-    "sin6_port" / Int16ub,
-    "sin6_flowinfo" / Default(Int32ub, 0),
-    "sin6_addr" / in6_addr,
-    "sin6_scope_id" / Default(Int32ub, 0),
-)
-
-sockaddr_un = Struct(
-    "sun_len" / Default(Int8ul, 0),
-    "sun_family" / Default(Int8ul, AF_UNIX),
-    "sun_path" / PaddedString(UNIX_PATH_MAX, "utf8"),
-)
-
-sockaddr = Struct(
-    Padding(1),
-    "sa_family" / Int8ul,
-)
-
-st_flags = FlagsEnum(
-    Int32ul,
-    UF_NODUMP=1,
-    UF_IMMUTABLE=2,
-    UF_APPEND=4,
-    SF_ARCHIVED=0x00010000,
-    SF_IMMUTABLE=0x00020000,
-    SF_APPEND=0x00040000,
-)
-
-block_descriptor = Struct("reserved" / Int64ul, "size" / Int64ul)
-block_literal = Struct(
-    "isa" / Int64ul,
-    "flags" / Int32ul,
-    "reserved" / Int32ul,
-    "invoke" / Int64ul,
-    "descriptor" / Int64ul,
-)
+uid_t = u32
+gid_t = u32
+time_t = u32
+long = i64
+mode_t = u16
 
 
-class SymbolFormatField(FormatField, Generic[SymbolT_co]):
-    """
-    A Symbol wrapper for construct
-    """
+class Record(Format):
+    """A fixed-size record nested inside another record: ``Annotated[timespec, Record(timespec)]``."""
 
-    if TYPE_CHECKING:
+    def __init__(self, record: type[BinaryStruct]) -> None:
+        super().__init__(f"{record.SIZE}s")
+        self.record = record
 
-        def __new__(cls, client: "CoreClient[SymbolT_co]") -> Self: ...
+    def decode(self, value: Any) -> Any:
+        return self.record.parse(value)
 
-    def __init__(self, client: "CoreClient[SymbolT_co]") -> None:
-        super().__init__("<", "Q")  # pyright: ignore[reportCallIssue]
-        self._client: CoreClient[SymbolT_co] = client
-
-    def _parse(self, stream, context, path) -> SymbolT_co:
-        return self._client.symbol(FormatField._parse(self, stream, context, path))
+    def encode(self, value: Any) -> bytes:
+        return value.build()
 
 
-async def parse_hostent(client: "CoreClient[SymbolT_co]", ptr: SymbolT_co) -> Container:
-    hostent = await ptr.parse(
-        Struct(
-            "h_name" / SymbolFormatField(client),
-            "h_aliases" / SymbolFormatField(client),
-            "h_addrtype" / Int32ul,
-            "h_length" / Int32ul,
-            "h_addr_list" / SymbolFormatField(client),
-        )
-    )
-    hostent["h_name"] = await hostent.h_name.peek_str("utf-8")
-    return hostent
+def parse_array(record: type[RecordT], data: bytes) -> list[RecordT]:
+    """Parse the back-to-back records that fill `data`."""
+    return [record.parse(data[offset : offset + record.SIZE]) for offset in range(0, len(data), record.SIZE)]
 
 
-async def parse_ifaddrs(client: "CoreClient[SymbolT_co]", ptr: SymbolT_co) -> Container:
-    ifaddrs = await ptr.parse(
-        Struct(
-            "ifa_next" / SymbolFormatField(client),
-            "ifa_name" / SymbolFormatField(client),
-            "ifa_flags" / Int32ul,
-            Padding(4),
-            "ifa_addr" / SymbolFormatField(client),
-            "ifa_netmask" / SymbolFormatField(client),
-            "ifa_dstaddr" / SymbolFormatField(client),
-            "ifa_data" / SymbolFormatField(client),
-        )
-    )
-
-    if ifaddrs.ifa_next != 0:
-        ifaddrs["ifa_next"] = await parse_ifaddrs(client, ifaddrs.ifa_next)
-
-    if ifaddrs.ifa_name != 0:
-        ifaddrs["ifa_name"] = await ifaddrs.ifa_name.peek_str("utf-8")
-
-    return ifaddrs
+@dataclass
+class sockaddr_in(BinaryStruct):
+    sin_family: i16 = AF_INET
+    sin_port: u16be = 0
+    sin_addr: Annotated[bytes, Bytes(4)] = bytes(4)
+    sin_zero: Annotated[bytes, Bytes(8)] = bytes(8)
 
 
-def Dl_info(client) -> Struct:
-    return Struct(
-        "_dli_fname" / SymbolFormatField(client),
-        "dli_fname" / Pointer(this._dli_fname, CString("utf8")),
-        "dli_fbase" / SymbolFormatField(client),
-        "_dli_sname" / SymbolFormatField(client),
-        "dli_sname" / Pointer(this._dli_sname, CString("utf8")),
-        "dli_saddr" / SymbolFormatField(client),
+@dataclass
+class sockaddr_in6(BinaryStruct):
+    sin6_family: i16 = AF_INET6
+    sin6_port: u16be = 0
+    sin6_flowinfo: u32be = 0
+    sin6_addr: Annotated[bytes, Bytes(16)] = bytes(16)
+    sin6_scope_id: u32be = 0
+
+
+@dataclass
+class sockaddr_un(BinaryStruct):
+    sun_len: u8 = 0
+    sun_family: u8 = AF_UNIX
+    sun_path: Annotated[str, PaddedString(UNIX_PATH_MAX)] = ""
+
+
+@dataclass
+class sockaddr(BinaryStruct):
+    sa_len: u8
+    sa_family: u8
+
+
+class st_flags_t(IntFlag):
+    UF_NODUMP = 1
+    UF_IMMUTABLE = 2
+    UF_APPEND = 4
+    SF_ARCHIVED = 0x00010000
+    SF_IMMUTABLE = 0x00020000
+    SF_APPEND = 0x00040000
+
+
+@dataclass
+class block_descriptor(BinaryStruct):
+    reserved: u64
+    size: u64
+
+
+@dataclass
+class block_literal(BinaryStruct):
+    isa: u64
+    flags: u32
+    reserved: u32
+    invoke: u64
+    descriptor: u64
+
+
+@dataclass
+class hostent(BinaryStruct):
+    h_name: u64
+    h_aliases: u64
+    h_addrtype: u32
+    h_length: u32
+    h_addr_list: u64
+
+
+@dataclass
+class ifaddrs(BinaryStruct):
+    ifa_next: u64
+    ifa_name: u64
+    ifa_flags: u32
+    _pad: Annotated[bytes, Bytes(4)] = field(default=bytes(4), init=False, repr=False)
+    ifa_addr: u64
+    ifa_netmask: u64
+    ifa_dstaddr: u64
+    ifa_data: u64
+
+
+@dataclass
+class Dl_info:
+    """dladdr()'s result, as resolved by `parse_dl_info()`."""
+
+    dli_fname: Any
+    dli_fbase: Any
+    dli_sname: Any
+    dli_saddr: Any
+
+
+@dataclass
+class _dl_info(BinaryStruct):
+    dli_fname: u64
+    dli_fbase: u64
+    dli_sname: u64
+    dli_saddr: u64
+
+
+DL_INFO_SIZE = _dl_info.SIZE
+
+
+async def parse_dl_info(client: "CoreClient[SymbolT_co]", data: bytes) -> Dl_info:
+    """Parse a Dl_info: the names become strings (None when dladdr found none), the addresses symbols."""
+    raw = _dl_info.parse(data)
+    return Dl_info(
+        dli_fname=await client.symbol(raw.dli_fname).peek_str() if raw.dli_fname else None,
+        dli_fbase=client.symbol(raw.dli_fbase),
+        dli_sname=await client.symbol(raw.dli_sname).peek_str() if raw.dli_sname else None,
+        dli_saddr=client.symbol(raw.dli_saddr),
     )

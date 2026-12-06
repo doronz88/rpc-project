@@ -5,7 +5,7 @@ from typing_extensions import Self
 from rpcclient.clients.darwin._types import DarwinSymbolT_co
 from rpcclient.clients.darwin.common import CfSerializable
 from rpcclient.clients.darwin.consts import MACH_PORT_NULL, kCFAllocatorDefault, kIOServicePlane
-from rpcclient.clients.darwin.structs import io_name_t, io_object_t, mach_port_t
+from rpcclient.clients.darwin.structs import IO_NAME_SIZE
 from rpcclient.core._types import ClientBound
 from rpcclient.core.allocated import Allocated
 from rpcclient.exceptions import BadReturnValueError, RpcClientException
@@ -30,7 +30,7 @@ class IOService(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
 
     @classmethod
     async def create(cls, client: "DarwinClient[DarwinSymbolT_co]", service: int) -> Self:
-        async with client.safe_malloc(io_name_t.sizeof()) as name:
+        async with client.safe_malloc(IO_NAME_SIZE) as name:
             if await client.symbols.IORegistryEntryGetName(service, name):
                 raise BadReturnValueError("IORegistryEntryGetName failed")
             name = await name.peek_str()
@@ -46,7 +46,7 @@ class IOService(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             return await (await p_properties.getindex(0)).py(dict)
 
     async def _iter(self) -> "AsyncGenerator[IOService[DarwinSymbolT_co]]":
-        async with self._client.safe_malloc(io_object_t.sizeof()) as p_child_iter:
+        async with self._client.safe_malloc(8) as p_child_iter:
             if await self._client.symbols.IORegistryEntryGetChildIterator(self._service, kIOServicePlane, p_child_iter):
                 raise BadReturnValueError("IORegistryEntryGetChildIterator failed")
             child_iter = await p_child_iter.getindex(0)
@@ -155,7 +155,7 @@ class IORegistry(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSy
         return await PowerSourceService.create(self._client, service)
 
     async def root(self) -> IOService[DarwinSymbolT_co]:
-        async with self._client.safe_malloc(mach_port_t.sizeof()) as p_master_port:
+        async with self._client.safe_malloc(4) as p_master_port:
             await self._client.symbols.IOMasterPort(MACH_PORT_NULL, p_master_port)
             return await IOService.create(
                 self._client, await self._client.symbols.IORegistryGetRootEntry(await p_master_port.getindex(0))
