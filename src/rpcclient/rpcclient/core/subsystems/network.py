@@ -35,6 +35,18 @@ Interface = namedtuple("Interface", "name address netmask broadcast")
 Hostentry = namedtuple("Hostentry", "name aliases addresses")
 
 
+def build_sockaddr(address: str, port: int) -> bytes:
+    """Build a sockaddr for an IPv4 or IPv6 literal."""
+    if ":" in address:
+        # sin6_len and sin6_family share the 16-bit field; the kernel insists on both for IPv6
+        return sockaddr_in6(
+            sin6_family=AF_INET6 << 8 | sockaddr_in6.SIZE,
+            sin6_addr=pysock.inet_pton(pysock.AF_INET6, address),
+            sin6_port=port,
+        ).build()
+    return sockaddr_in(sin_addr=pysock.inet_pton(pysock.AF_INET, address), sin_port=port).build()
+
+
 class Socket(Allocated[ClientT_co]):
     CHUNK_SIZE = 1024
 
@@ -171,10 +183,7 @@ class Network(ClientBound[ClientT_co]):
         """make target connect to given address:port and get socket object"""
         family = AF_INET6 if ":" in address else AF_INET
         sockfd = await self.socket(family=family, socktype=SOCK_STREAM, proto=0)
-        if family == AF_INET:
-            servaddr = sockaddr_in(sin_addr=pysock.inet_pton(family, address), sin_port=port).build()
-        else:
-            servaddr = sockaddr_in6(sin6_addr=pysock.inet_pton(family, address), sin6_port=port).build()
+        servaddr = build_sockaddr(address, port)
         await self._client.set_errno(0)
         error = (await self._client.symbols.connect(sockfd, servaddr, len(servaddr))).c_int64
         if error == -1:
