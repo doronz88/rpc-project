@@ -441,6 +441,28 @@ class RemotePath(PurePosixPath, ClientBound[ClientT_co]):
         def _make_child(self, args) -> Self:
             return self.with_segments(self, *args)
 
+        # Before 3.12, pathlib builds every derived path with `_from_parsed_parts`, which skips `__init__`: the
+        # result has no client. Rebuild those through with_segments().
+        def _rebound(self, path: PurePosixPath) -> Self:
+            return self.with_segments(str(path))
+
+        @property
+        def parent(self) -> Self:
+            return self._rebound(PurePosixPath(str(self)).parent)
+
+        @property
+        def parents(self) -> "tuple[Self, ...]":  # pyright: ignore[reportIncompatibleMethodOverride]
+            return tuple(self._rebound(parent) for parent in PurePosixPath(str(self)).parents)
+
+        def with_name(self, name: str) -> Self:
+            return self._rebound(PurePosixPath(str(self)).with_name(name))
+
+        def with_suffix(self, suffix: str) -> Self:
+            return self._rebound(PurePosixPath(str(self)).with_suffix(suffix))
+
+        def relative_to(self, *other: "str | os.PathLike[str]") -> Self:  # pyright: ignore[reportIncompatibleMethodOverride]
+            return self._rebound(PurePosixPath(str(self)).relative_to(*other))
+
     def with_segments(self, *pathsegments: str | os.PathLike[str]) -> Self:
         """Build a path of the same type, bound to the same client (pathlib calls it for `/`, `.parent`, ...).
 

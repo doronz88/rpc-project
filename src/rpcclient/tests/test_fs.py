@@ -420,3 +420,31 @@ async def test_remote_path_remove_dangling_symlink(client: SyncClient, tmp_path:
     await link.remove()
     assert not await client.fs.listdir(tmp_path)
     await link.remove()  # a missing path is not an error
+
+
+async def test_remote_path_derived_paths_stay_bound(client: SyncClient, tmp_path: RemotePath[SyncClient]) -> None:
+    path = tmp_path / "dir" / "file.txt"
+    await path.parent.mkdir()
+    await path.write_bytes(b"data")
+    derived = {
+        "parent": path.parent,
+        "parents[0]": path.parents[0],
+        "parents[-1]": path.parents[len(path.parents) - 1],
+        "with_name": path.with_name("other.txt"),
+        "with_suffix": path.with_suffix(".bin"),
+        "with_stem": path.with_stem("renamed"),
+        "relative_to": path.relative_to(tmp_path),
+        "joinpath": tmp_path.joinpath("dir", "file.txt"),
+    }
+    assert str(derived["parent"]) == f"{tmp_path}/dir"
+    assert str(derived["parents[-1]"]) == "/"
+    assert str(derived["with_name"]) == f"{tmp_path}/dir/other.txt"
+    assert str(derived["with_suffix"]) == f"{tmp_path}/dir/file.bin"
+    assert str(derived["with_stem"]) == f"{tmp_path}/dir/renamed.txt"
+    assert str(derived["relative_to"]) == "dir/file.txt"
+    for name, value in derived.items():
+        assert isinstance(value, RemotePath), name
+        # every one of them can talk to the target
+        assert isinstance(await value.exists(), bool), name
+    assert await derived["parent"].is_dir()
+    assert await derived["joinpath"].read_bytes() == b"data"
