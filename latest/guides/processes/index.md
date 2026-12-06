@@ -65,13 +65,30 @@ proc.name()
 proc.bundle_id()         # code-signing identity, e.g. 'com.apple.Preferences'; None if unsigned
 proc.ppid(), proc.uid(), proc.gid(), proc.ruid(), proc.rgid()
 proc.parent()            # the parent as a Process
+proc.children()          # the direct children, as Process objects
+proc.cwd()               # current working directory
 proc.start_time()        # datetime (arm64 only)
 proc.arguments()         # ['/sbin/launchd']
 proc.environ()           # {'PATH': '...', ...}
 proc.cdhash()            # bytes
+proc.entitlements()      # dict of the entitlements the kernel holds for it; {} if it has none
+proc.priority()          # nice value; change it with proc.set_priority(10)
 ```
 
-`task_all_info()`, `task_vm_info()` and `procargs2()` return the raw parsed kernel structures.
+`task_all_info()`, `task_vm_info()` and `procargs2()` return the raw parsed kernel structures. So do `rusage()` (`rusage_info_v4`: cpu time, `ri_phys_footprint`, disk I/O, wakeups) and `jetsam_info()` (jetsam `priority`, memory `limit` in MB and `state`); `jetsam_info()` needs `rpcserver` to run as root.
+
+### Sandbox
+
+`is_sandbox_enforced()` tells whether the kernel enforces any sandbox profile on the process, a system profile included, so it does not mean the process is containerized. `sandbox_check()` asks whether the sandbox allows an operation, optionally on a path or a Mach service name:
+
+```
+from rpcclient.clients.darwin.subsystems.processes import SANDBOX_FILTER_GLOBAL_NAME, SANDBOX_FILTER_PATH
+
+proc = p.processes.get_by_basename('trustd')
+proc.is_sandbox_enforced()                                                        # True
+proc.sandbox_check('file-write-data', SANDBOX_FILTER_PATH, '/etc/passwd')         # False
+proc.sandbox_check('mach-lookup', SANDBOX_FILTER_GLOBAL_NAME, 'com.apple.cfprefsd.daemon')
+```
 
 ### File descriptors
 
@@ -110,7 +127,7 @@ t.resume()
 proc.backtraces()                # one Backtrace (with frames) per thread
 ```
 
-`t.set_state(state)` writes a register state built from a dict that has the same fields as `get_state()`.
+`t.set_state(state)` writes a register state: change the fields of what `get_state()` returned and pass it back.
 
 ### Symbols, Mach ports and memory graphs
 
@@ -144,7 +161,11 @@ buf = proc.vm_allocate(0x1000)   # allocate memory in the target
 buf.poke(b'hello\x00')
 buf.peek_str()                   # 'hello'
 proc.get_process_symbol(0x100000000)   # wrap any address of the target
+proc.vm_protect(buf, 0x1000, 1)        # VM_PROT_* bits: make it read-only
+proc.search(b'hello')                  # every address the bytes appear at, as ProcessSymbols
 ```
+
+`search()` scans every readable region inside `rpcserver`, so nothing is copied to your machine, but on a process with many regions it still takes several seconds.
 
 A `ProcessSymbol` cannot be called. To run code, use a client connected to that process.
 
@@ -162,6 +183,8 @@ proc.kill(SIGKILL)
 p.processes.kill(1234, SIGKILL)  # by pid
 p.processes.waitpid(result.pid)  # exit status; only for children of rpcserver, such as spawned ones
 ```
+
+`proc.suspend()` freezes the whole process with `pid_suspend()` until `proc.resume()`. Unlike `SIGSTOP`, the parent is not notified. It needs `rpcserver` to run as root.
 
 `p.processes.disable_watchdog()` kills `watchdogd` once a second in a loop that never returns.
 

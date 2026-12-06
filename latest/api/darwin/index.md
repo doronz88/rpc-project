@@ -14,13 +14,17 @@ Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
 
 ```
 class DarwinFs(Fs["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
-    async def stat(self, path: str | PurePath) -> Container:
+    async def stat(self, path: str | PurePath) -> stat64:
         """Return stat64 info for a remote path."""
         return await do_stat(self._client, "stat64", path)
 
-    async def lstat(self, path: str | PurePath) -> Container:
+    async def lstat(self, path: str | PurePath) -> stat64:
         """Return lstat64 info for a remote path (does not follow symlinks)."""
         return await do_stat(self._client, "lstat64", path)
+
+    async def fstat(self, fd: int) -> stat64:
+        """Return stat64 info for a remote file descriptor."""
+        return await do_stat(self._client, "fstat64", fd)
 
     async def setxattr(self, path: str | PurePath, name: str, value: bytes) -> None:
         """set an extended attribute value"""
@@ -59,11 +63,65 @@ class DarwinFs(Fs["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
             result[k] = await self.getxattr(path, k)
         return result
 
-    async def statfs(self, path: str | PurePath) -> Container:
-        async with self._client.safe_malloc(statfs64.sizeof()) as buf:
+    async def statfs(self, path: str | PurePath) -> statfs64:
+        async with self._client.safe_malloc(statfs64.SIZE) as buf:
             if await self._client.symbols.statfs64(path, buf) != 0:
                 await self._client.raise_errno_exception(f"statfs failed for: {path}")
             return await buf.parse(statfs64)
+
+    async def entitlements(self, path: str | PurePath) -> dict:
+        """Return the entitlements a binary or bundle is signed with ({} if it has none)."""
+        path = str(path)
+        symbols = self._client.symbols
+        url = await symbols.CFURLCreateFromFileSystemRepresentation(0, path, len(path.encode()), 0)
+        async with self._client.safe_calloc(16) as out:
+            try:
+                if status := (await symbols.SecStaticCodeCreateWithPath(url, 0, out)).c_int32:
+                    raise BadReturnValueError(f"SecStaticCodeCreateWithPath({path!r}) failed: {status}")
+                status = (
+                    await symbols.SecCodeCopySigningInformation(
+                        await out.getindex(0), kSecCSRequirementInformation, out + 8
+                    )
+                ).c_int32
+                if status:
+                    raise BadReturnValueError(f"SecCodeCopySigningInformation({path!r}) failed: {status}")
+                info = await out.getindex(1)
+                entitlements = await symbols.CFDictionaryGetValue(info, await self._client.cf("entitlements-dict"))
+                return await entitlements.py(dict) if entitlements else {}
+            finally:
+                for ref in (url, await out.getindex(0), await out.getindex(1)):
+                    if ref:
+                        await symbols.CFRelease(ref)
+
+    async def mounts(self) -> list[statfs64]:
+        """Return the statfs of every mounted filesystem."""
+        count = (await self._client.symbols.getfsstat64(0, 0, MNT_NOWAIT)).c_int32 + 8  # slack for new mounts
+        size = count * statfs64.SIZE
+        async with self._client.safe_malloc(size) as buf:
+            count = (await self._client.symbols.getfsstat64(buf, size, MNT_NOWAIT)).c_int32
+            if count < 0:
+                await self._client.raise_errno_exception("getfsstat failed")
+            return Array(statfs64, count).parse(await buf.peek(count * statfs64.SIZE))
+
+    async def clonefile(self, src: str | PurePath, dst: str | PurePath, flags: int = 0) -> None:
+        """Create `dst` as a copy-on-write clone of `src` (same APFS volume only)."""
+        if (await self._client.symbols.clonefile(src, dst, flags)).c_int32 != 0:
+            await self._client.raise_errno_exception(f"clonefile failed: {src} -> {dst}")
+
+    async def copyfile(self, src: str | PurePath, dst: str | PurePath, flags: int = COPYFILE_ALL) -> None:
+        """Copy `src` to `dst` on the remote, with its metadata. See COPYFILE_* for `flags`."""
+        if (await self._client.symbols.copyfile(src, dst, 0, flags)).c_int32 != 0:
+            await self._client.raise_errno_exception(f"copyfile failed: {src} -> {dst}")
+
+    async def get_protection_class(self, path: str | PurePath) -> int:
+        """Return the data protection class of a file (1 is class A, 2 is B, ...)."""
+        async with await self.open(path, "r") as f:
+            return await f.fcntl(F_GETPROTECTIONCLASS)
+
+    async def set_protection_class(self, path: str | PurePath, protection_class: int) -> None:
+        """Set the data protection class of a file."""
+        async with await self.open(path, "r") as f:
+            await f.fcntl(F_SETPROTECTIONCLASS, protection_class)
 
     async def chflags(self, path: str | PurePath, flags: int = 0) -> None:
         """Set BSD file flags on a remote path."""
@@ -74,7 +132,7 @@ class DarwinFs(Fs["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
 #### stat
 
 ```
-stat(path: str | PurePath) -> Container
+stat(path: str | PurePath) -> stat64
 ```
 
 Return stat64 info for a remote path.
@@ -82,7 +140,7 @@ Return stat64 info for a remote path.
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
 
 ```
-async def stat(self, path: str | PurePath) -> Container:
+async def stat(self, path: str | PurePath) -> stat64:
     """Return stat64 info for a remote path."""
     return await do_stat(self._client, "stat64", path)
 ```
@@ -90,7 +148,7 @@ async def stat(self, path: str | PurePath) -> Container:
 #### lstat
 
 ```
-lstat(path: str | PurePath) -> Container
+lstat(path: str | PurePath) -> stat64
 ```
 
 Return lstat64 info for a remote path (does not follow symlinks).
@@ -98,9 +156,25 @@ Return lstat64 info for a remote path (does not follow symlinks).
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
 
 ```
-async def lstat(self, path: str | PurePath) -> Container:
+async def lstat(self, path: str | PurePath) -> stat64:
     """Return lstat64 info for a remote path (does not follow symlinks)."""
     return await do_stat(self._client, "lstat64", path)
+```
+
+#### fstat
+
+```
+fstat(fd: int) -> stat64
+```
+
+Return stat64 info for a remote file descriptor.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
+
+```
+async def fstat(self, fd: int) -> stat64:
+    """Return stat64 info for a remote file descriptor."""
+    return await do_stat(self._client, "fstat64", fd)
 ```
 
 #### setxattr
@@ -200,6 +274,132 @@ async def dictxattr(self, path: str | PurePath) -> dict[str, bytes]:
     return result
 ```
 
+#### entitlements
+
+```
+entitlements(path: str | PurePath) -> dict
+```
+
+Return the entitlements a binary or bundle is signed with ({} if it has none).
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
+
+```
+async def entitlements(self, path: str | PurePath) -> dict:
+    """Return the entitlements a binary or bundle is signed with ({} if it has none)."""
+    path = str(path)
+    symbols = self._client.symbols
+    url = await symbols.CFURLCreateFromFileSystemRepresentation(0, path, len(path.encode()), 0)
+    async with self._client.safe_calloc(16) as out:
+        try:
+            if status := (await symbols.SecStaticCodeCreateWithPath(url, 0, out)).c_int32:
+                raise BadReturnValueError(f"SecStaticCodeCreateWithPath({path!r}) failed: {status}")
+            status = (
+                await symbols.SecCodeCopySigningInformation(
+                    await out.getindex(0), kSecCSRequirementInformation, out + 8
+                )
+            ).c_int32
+            if status:
+                raise BadReturnValueError(f"SecCodeCopySigningInformation({path!r}) failed: {status}")
+            info = await out.getindex(1)
+            entitlements = await symbols.CFDictionaryGetValue(info, await self._client.cf("entitlements-dict"))
+            return await entitlements.py(dict) if entitlements else {}
+        finally:
+            for ref in (url, await out.getindex(0), await out.getindex(1)):
+                if ref:
+                    await symbols.CFRelease(ref)
+```
+
+#### mounts
+
+```
+mounts() -> list[statfs64]
+```
+
+Return the statfs of every mounted filesystem.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
+
+```
+async def mounts(self) -> list[statfs64]:
+    """Return the statfs of every mounted filesystem."""
+    count = (await self._client.symbols.getfsstat64(0, 0, MNT_NOWAIT)).c_int32 + 8  # slack for new mounts
+    size = count * statfs64.SIZE
+    async with self._client.safe_malloc(size) as buf:
+        count = (await self._client.symbols.getfsstat64(buf, size, MNT_NOWAIT)).c_int32
+        if count < 0:
+            await self._client.raise_errno_exception("getfsstat failed")
+        return Array(statfs64, count).parse(await buf.peek(count * statfs64.SIZE))
+```
+
+#### clonefile
+
+```
+clonefile(src: str | PurePath, dst: str | PurePath, flags: int = 0) -> None
+```
+
+Create `dst` as a copy-on-write clone of `src` (same APFS volume only).
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
+
+```
+async def clonefile(self, src: str | PurePath, dst: str | PurePath, flags: int = 0) -> None:
+    """Create `dst` as a copy-on-write clone of `src` (same APFS volume only)."""
+    if (await self._client.symbols.clonefile(src, dst, flags)).c_int32 != 0:
+        await self._client.raise_errno_exception(f"clonefile failed: {src} -> {dst}")
+```
+
+#### copyfile
+
+```
+copyfile(src: str | PurePath, dst: str | PurePath, flags: int = COPYFILE_ALL) -> None
+```
+
+Copy `src` to `dst` on the remote, with its metadata. See COPYFILE\_\* for `flags`.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
+
+```
+async def copyfile(self, src: str | PurePath, dst: str | PurePath, flags: int = COPYFILE_ALL) -> None:
+    """Copy `src` to `dst` on the remote, with its metadata. See COPYFILE_* for `flags`."""
+    if (await self._client.symbols.copyfile(src, dst, 0, flags)).c_int32 != 0:
+        await self._client.raise_errno_exception(f"copyfile failed: {src} -> {dst}")
+```
+
+#### get_protection_class
+
+```
+get_protection_class(path: str | PurePath) -> int
+```
+
+Return the data protection class of a file (1 is class A, 2 is B, ...).
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
+
+```
+async def get_protection_class(self, path: str | PurePath) -> int:
+    """Return the data protection class of a file (1 is class A, 2 is B, ...)."""
+    async with await self.open(path, "r") as f:
+        return await f.fcntl(F_GETPROTECTIONCLASS)
+```
+
+#### set_protection_class
+
+```
+set_protection_class(path: str | PurePath, protection_class: int) -> None
+```
+
+Set the data protection class of a file.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
+
+```
+async def set_protection_class(self, path: str | PurePath, protection_class: int) -> None:
+    """Set the data protection class of a file."""
+    async with await self.open(path, "r") as f:
+        await f.fcntl(F_SETPROTECTIONCLASS, protection_class)
+```
+
 #### chflags
 
 ```
@@ -220,17 +420,17 @@ async def chflags(self, path: str | PurePath, flags: int = 0) -> None:
 ### do_stat
 
 ```
-do_stat(client: DarwinClient[DarwinSymbol], stat_name: str, filename: str | PurePath) -> Container
+do_stat(client: DarwinClient[DarwinSymbol], stat_name: str, filename: str | PurePath | int) -> stat64
 ```
 
-Return a stat64 struct for a remote path.
+Return a stat64 struct for a remote path (or a file descriptor, for fstat64).
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
 
 ```
-async def do_stat(client: "DarwinClient[DarwinSymbol]", stat_name: str, filename: str | PurePath) -> Container:
-    """Return a stat64 struct for a remote path."""
-    async with client.safe_malloc(stat64.sizeof()) as buf:
+async def do_stat(client: "DarwinClient[DarwinSymbol]", stat_name: str, filename: "str | PurePath | int") -> stat64:
+    """Return a stat64 struct for a remote path (or a file descriptor, for fstat64)."""
+    async with client.safe_malloc(stat64.SIZE) as buf:
         err = await client.symbols[stat_name].call(filename, buf)
         if err != 0:
             await client.raise_errno_exception(f"failed to stat(): {filename}")
@@ -255,6 +455,105 @@ class DarwinNetwork(Network["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSym
 
     def __init__(self, client: "DarwinClient[DarwinSymbolT_co]") -> None:
         super().__init__(client)
+
+    async def _route_sysctl(self, family: int, operation: int, argument: int) -> bytes:
+        """Read one of the routing tables: sysctl({CTL_NET, PF_ROUTE, 0, family, operation, argument})."""
+        mib = struct.pack("<6i", CTL_NET, PF_ROUTE, 0, family, operation, argument)
+        async with self._client.safe_malloc(8) as size:
+            await size.setindex(0, 0)
+            if await self._client.symbols.sysctl(mib, 6, 0, size, 0, 0):
+                await self._client.raise_errno_exception("sysctl() failed")
+            capacity = await size.getindex(0) + 0x1000  # slack for entries added between the two calls
+            await size.setindex(0, capacity)
+            async with self._client.safe_malloc(capacity) as buf:
+                if await self._client.symbols.sysctl(mib, 6, buf, size, 0, 0):
+                    await self._client.raise_errno_exception("sysctl() failed")
+                return await buf.peek(await size.getindex(0))
+
+    async def _route_messages(self, family: int, operation: int, argument: int) -> list[tuple[int, int, dict]]:
+        """Read a routing table as (interface index, flags, {RTA_* bit: sockaddr bytes}) entries."""
+        messages = []
+        data = await self._route_sysctl(family, operation, argument)
+        offset = 0
+        while offset < len(data):
+            length, _, _, index, flags, addrs = struct.unpack_from("<HBBH2xii", data, offset)
+            addresses = {}
+            position = offset + RT_MSGHDR_SIZE
+            for bit in (1 << i for i in range(8)):
+                if addrs & bit:
+                    sa_len = data[position]
+                    addresses[bit] = data[position : position + sa_len]
+                    position += max(4, (sa_len + 3) & ~3)  # sockaddrs are padded to 4 bytes
+            offset += length
+            messages.append((index, flags, addresses))
+        return messages
+
+    async def routes(self, family: int = AF_INET) -> list[Route]:
+        """Return the routing table for an address family. `netmask` is None for host routes."""
+        names = {stats.index: stats.name for stats in await self.interface_stats()}
+        routes = []
+        for index, flags, addresses in await self._route_messages(family, NET_RT_DUMP, 0):
+            destination = addresses.get(RTA_DST, b"")
+            gateway = addresses.get(RTA_GATEWAY, b"")
+            destination_family = destination[1] if len(destination) > 1 else family
+            netmask = addresses.get(RTA_NETMASK)
+            routes.append(
+                Route(
+                    destination=_route_address(destination, destination_family),
+                    gateway=_route_address(gateway, gateway[1]) if len(gateway) > 1 else None,
+                    netmask=None if netmask is None else _route_address(netmask, destination_family),
+                    flags=flags,
+                    interface=names.get(index),
+                )
+            )
+        return routes
+
+    async def default_gateway(self) -> str | None:
+        """Return the IPv4 default gateway, or None if there is no default route."""
+        for route in await self.routes():
+            if route.flags & RTF_GATEWAY and route.destination == "0.0.0.0" and route.netmask == "0.0.0.0":
+                return route.gateway
+        return None
+
+    async def arp_table(self) -> list[Neighbor]:
+        """Return the IPv4 neighbours the target knows. `mac` is None for an unresolved entry."""
+        names = {stats.index: stats.name for stats in await self.interface_stats()}
+        neighbors = []
+        for _, _, addresses in await self._route_messages(AF_INET, NET_RT_FLAGS, RTF_LLINFO):
+            link = addresses.get(RTA_GATEWAY, b"")
+            if len(link) < 8 or link[1] != AF_LINK:
+                continue
+            # the entry's interface is the link address's, which differs from the route's for our own addresses
+            (link_index,) = struct.unpack_from("<H", link, 2)
+            mac = _route_address(link, AF_LINK)
+            neighbors.append(
+                Neighbor(
+                    address=_route_address(addresses.get(RTA_DST, b""), AF_INET),
+                    mac=None if mac is None or mac.startswith("link#") else mac,
+                    interface=names.get(link_index),
+                )
+            )
+        return neighbors
+
+    async def interface_stats(self) -> list[InterfaceStats]:
+        """Return the MTU, flags and packet/byte counters of every interface."""
+        results = []
+        data = await self._route_sysctl(0, NET_RT_IFLIST2, 0)
+        offset = 0
+        while offset < len(data):
+            length, _, message_type, _, flags, index = struct.unpack_from("<HBBiiH", data, offset)
+            if message_type == RTM_IFINFO2:
+                # struct if_data64 starts 32 bytes in: 8 one-byte fields, ifi_mtu, ifi_metric, ifi_baudrate, counters
+                mtu, _, _, ipackets, ierrors, opackets, oerrors, _, ibytes, obytes = struct.unpack_from(
+                    "<IIQ7Q", data, offset + 40
+                )
+                link = data[offset + IF_MSGHDR2_SIZE : offset + length]  # struct sockaddr_dl
+                name = link[8 : 8 + link[5]].decode()
+                results.append(
+                    InterfaceStats(name, index, flags, mtu, ipackets, ierrors, opackets, oerrors, ibytes, obytes)
+                )
+            offset += length
+        return results
 
     async def proxy_settings(self) -> dict:
         """Get proxy settings"""
@@ -317,6 +616,121 @@ class DarwinNetwork(Network["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSym
     async def flush_dns(self) -> None:
         """Flush DNS cache"""
         await (await self._client.processes.get_by_basename("mDNSResponder")).kill(SIGKILL)
+```
+
+#### routes
+
+```
+routes(family: int = AF_INET) -> list[Route]
+```
+
+Return the routing table for an address family. `netmask` is None for host routes.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/network.py`
+
+```
+async def routes(self, family: int = AF_INET) -> list[Route]:
+    """Return the routing table for an address family. `netmask` is None for host routes."""
+    names = {stats.index: stats.name for stats in await self.interface_stats()}
+    routes = []
+    for index, flags, addresses in await self._route_messages(family, NET_RT_DUMP, 0):
+        destination = addresses.get(RTA_DST, b"")
+        gateway = addresses.get(RTA_GATEWAY, b"")
+        destination_family = destination[1] if len(destination) > 1 else family
+        netmask = addresses.get(RTA_NETMASK)
+        routes.append(
+            Route(
+                destination=_route_address(destination, destination_family),
+                gateway=_route_address(gateway, gateway[1]) if len(gateway) > 1 else None,
+                netmask=None if netmask is None else _route_address(netmask, destination_family),
+                flags=flags,
+                interface=names.get(index),
+            )
+        )
+    return routes
+```
+
+#### default_gateway
+
+```
+default_gateway() -> str | None
+```
+
+Return the IPv4 default gateway, or None if there is no default route.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/network.py`
+
+```
+async def default_gateway(self) -> str | None:
+    """Return the IPv4 default gateway, or None if there is no default route."""
+    for route in await self.routes():
+        if route.flags & RTF_GATEWAY and route.destination == "0.0.0.0" and route.netmask == "0.0.0.0":
+            return route.gateway
+    return None
+```
+
+#### arp_table
+
+```
+arp_table() -> list[Neighbor]
+```
+
+Return the IPv4 neighbours the target knows. `mac` is None for an unresolved entry.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/network.py`
+
+```
+async def arp_table(self) -> list[Neighbor]:
+    """Return the IPv4 neighbours the target knows. `mac` is None for an unresolved entry."""
+    names = {stats.index: stats.name for stats in await self.interface_stats()}
+    neighbors = []
+    for _, _, addresses in await self._route_messages(AF_INET, NET_RT_FLAGS, RTF_LLINFO):
+        link = addresses.get(RTA_GATEWAY, b"")
+        if len(link) < 8 or link[1] != AF_LINK:
+            continue
+        # the entry's interface is the link address's, which differs from the route's for our own addresses
+        (link_index,) = struct.unpack_from("<H", link, 2)
+        mac = _route_address(link, AF_LINK)
+        neighbors.append(
+            Neighbor(
+                address=_route_address(addresses.get(RTA_DST, b""), AF_INET),
+                mac=None if mac is None or mac.startswith("link#") else mac,
+                interface=names.get(link_index),
+            )
+        )
+    return neighbors
+```
+
+#### interface_stats
+
+```
+interface_stats() -> list[InterfaceStats]
+```
+
+Return the MTU, flags and packet/byte counters of every interface.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/network.py`
+
+```
+async def interface_stats(self) -> list[InterfaceStats]:
+    """Return the MTU, flags and packet/byte counters of every interface."""
+    results = []
+    data = await self._route_sysctl(0, NET_RT_IFLIST2, 0)
+    offset = 0
+    while offset < len(data):
+        length, _, message_type, _, flags, index = struct.unpack_from("<HBBiiH", data, offset)
+        if message_type == RTM_IFINFO2:
+            # struct if_data64 starts 32 bytes in: 8 one-byte fields, ifi_mtu, ifi_metric, ifi_baudrate, counters
+            mtu, _, _, ipackets, ierrors, opackets, oerrors, _, ibytes, obytes = struct.unpack_from(
+                "<IIQ7Q", data, offset + 40
+            )
+            link = data[offset + IF_MSGHDR2_SIZE : offset + length]  # struct sockaddr_dl
+            name = link[8 : 8 + link[5]].decode()
+            results.append(
+                InterfaceStats(name, index, flags, mtu, ipackets, ierrors, opackets, oerrors, ibytes, obytes)
+            )
+        offset += length
+    return results
 ```
 
 #### proxy_settings
@@ -1570,12 +1984,12 @@ class Thread(ClientBound[DarwinClientT_co]):
         """Return the Mach thread id."""
         return self._thread_id
 
-    async def get_state(self) -> Container:
+    async def get_state(self) -> BinaryStruct:
         """Return the architecture-specific thread state."""
         raise NotImplementedError()
 
-    async def set_state(self, state: dict) -> None:
-        """Set the architecture-specific thread state."""
+    async def set_state(self, state: BinaryStruct) -> None:
+        """Set the architecture-specific thread state (as get_state() returns it)."""
         raise NotImplementedError()
 
     async def resume(self) -> None:
@@ -1602,7 +2016,7 @@ Return the Mach thread id.
 #### get_state
 
 ```
-get_state() -> Container
+get_state() -> BinaryStruct
 ```
 
 Return the architecture-specific thread state.
@@ -1610,7 +2024,7 @@ Return the architecture-specific thread state.
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
 ```
-async def get_state(self) -> Container:
+async def get_state(self) -> BinaryStruct:
     """Return the architecture-specific thread state."""
     raise NotImplementedError()
 ```
@@ -1618,16 +2032,16 @@ async def get_state(self) -> Container:
 #### set_state
 
 ```
-set_state(state: dict) -> None
+set_state(state: BinaryStruct) -> None
 ```
 
-Set the architecture-specific thread state.
+Set the architecture-specific thread state (as get_state() returns it).
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
 ```
-async def set_state(self, state: dict) -> None:
-    """Set the architecture-specific thread state."""
+async def set_state(self, state: BinaryStruct) -> None:
+    """Set the architecture-specific thread state (as get_state() returns it)."""
     raise NotImplementedError()
 ```
 
@@ -1671,26 +2085,26 @@ Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
 ```
 class IntelThread64(Thread[DarwinClientT_co]):
-    async def get_state(self) -> Container:
+    async def get_state(self) -> x86_thread_state64_t:
         """Fetch the x86_64 thread state."""
         async with (
-            self._client.safe_malloc(x86_thread_state64_t.sizeof()) as p_state,
-            self._client.safe_malloc(x86_thread_state64_t.sizeof()) as p_thread_state_count,
+            self._client.safe_malloc(x86_thread_state64_t.SIZE) as p_state,
+            self._client.safe_malloc(x86_thread_state64_t.SIZE) as p_thread_state_count,
         ):
-            await p_thread_state_count.setindex(0, x86_thread_state64_t.sizeof() // Int32ul.sizeof())
+            await p_thread_state_count.setindex(0, x86_thread_state64_t.SIZE // 4)
             if await self._client.symbols.thread_get_state(
                 self._thread_id, x86_THREAD_STATE64, p_state, p_thread_state_count
             ):
                 raise BadReturnValueError("thread_get_state() failed")
             return await p_state.parse(x86_thread_state64_t)
 
-    async def set_state(self, state: dict) -> None:
+    async def set_state(self, state: BinaryStruct) -> None:
         """Set the x86_64 thread state."""
         if await self._client.symbols.thread_set_state(
             self._thread_id,
             x86_THREAD_STATE64,
-            x86_thread_state64_t.build(state),
-            x86_thread_state64_t.sizeof() // Int32ul.sizeof(),
+            state.build(),
+            x86_thread_state64_t.SIZE // 4,
         ):
             raise BadReturnValueError("thread_set_state() failed")
 ```
@@ -1698,7 +2112,7 @@ class IntelThread64(Thread[DarwinClientT_co]):
 #### get_state
 
 ```
-get_state() -> Container
+get_state() -> x86_thread_state64_t
 ```
 
 Fetch the x86_64 thread state.
@@ -1706,13 +2120,13 @@ Fetch the x86_64 thread state.
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
 ```
-async def get_state(self) -> Container:
+async def get_state(self) -> x86_thread_state64_t:
     """Fetch the x86_64 thread state."""
     async with (
-        self._client.safe_malloc(x86_thread_state64_t.sizeof()) as p_state,
-        self._client.safe_malloc(x86_thread_state64_t.sizeof()) as p_thread_state_count,
+        self._client.safe_malloc(x86_thread_state64_t.SIZE) as p_state,
+        self._client.safe_malloc(x86_thread_state64_t.SIZE) as p_thread_state_count,
     ):
-        await p_thread_state_count.setindex(0, x86_thread_state64_t.sizeof() // Int32ul.sizeof())
+        await p_thread_state_count.setindex(0, x86_thread_state64_t.SIZE // 4)
         if await self._client.symbols.thread_get_state(
             self._thread_id, x86_THREAD_STATE64, p_state, p_thread_state_count
         ):
@@ -1723,7 +2137,7 @@ async def get_state(self) -> Container:
 #### set_state
 
 ```
-set_state(state: dict) -> None
+set_state(state: BinaryStruct) -> None
 ```
 
 Set the x86_64 thread state.
@@ -1731,13 +2145,13 @@ Set the x86_64 thread state.
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
 ```
-async def set_state(self, state: dict) -> None:
+async def set_state(self, state: BinaryStruct) -> None:
     """Set the x86_64 thread state."""
     if await self._client.symbols.thread_set_state(
         self._thread_id,
         x86_THREAD_STATE64,
-        x86_thread_state64_t.build(state),
-        x86_thread_state64_t.sizeof() // Int32ul.sizeof(),
+        state.build(),
+        x86_thread_state64_t.SIZE // 4,
     ):
         raise BadReturnValueError("thread_set_state() failed")
 ```
@@ -1750,11 +2164,11 @@ Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
 ```
 class ArmThread64(Thread[DarwinClientT_co]):
-    async def get_state(self) -> Container:
+    async def get_state(self) -> arm_thread_state64_t:
         """Fetch the ARM64 thread state."""
         async with (
-            self._client.safe_malloc(arm_thread_state64_t.sizeof()) as p_state,
-            self._client.safe_malloc(arm_thread_state64_t.sizeof()) as p_thread_state_count,
+            self._client.safe_malloc(arm_thread_state64_t.SIZE) as p_state,
+            self._client.safe_malloc(arm_thread_state64_t.SIZE) as p_thread_state_count,
         ):
             await p_thread_state_count.setindex(0, ARM_THREAD_STATE64_COUNT)
             if await self._client.symbols.thread_get_state(
@@ -1763,12 +2177,12 @@ class ArmThread64(Thread[DarwinClientT_co]):
                 raise BadReturnValueError("thread_get_state() failed")
             return await p_state.parse(arm_thread_state64_t)
 
-    async def set_state(self, state: dict) -> None:
+    async def set_state(self, state: BinaryStruct) -> None:
         """Set the ARM64 thread state."""
         if await self._client.symbols.thread_set_state(
             self._thread_id,
             ARMThreadFlavors.ARM_THREAD_STATE64,
-            arm_thread_state64_t.build(state),
+            state.build(),
             ARM_THREAD_STATE64_COUNT,
         ):
             raise BadReturnValueError("thread_set_state() failed")
@@ -1787,7 +2201,7 @@ class ArmThread64(Thread[DarwinClientT_co]):
 #### get_state
 
 ```
-get_state() -> Container
+get_state() -> arm_thread_state64_t
 ```
 
 Fetch the ARM64 thread state.
@@ -1795,11 +2209,11 @@ Fetch the ARM64 thread state.
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
 ```
-async def get_state(self) -> Container:
+async def get_state(self) -> arm_thread_state64_t:
     """Fetch the ARM64 thread state."""
     async with (
-        self._client.safe_malloc(arm_thread_state64_t.sizeof()) as p_state,
-        self._client.safe_malloc(arm_thread_state64_t.sizeof()) as p_thread_state_count,
+        self._client.safe_malloc(arm_thread_state64_t.SIZE) as p_state,
+        self._client.safe_malloc(arm_thread_state64_t.SIZE) as p_thread_state_count,
     ):
         await p_thread_state_count.setindex(0, ARM_THREAD_STATE64_COUNT)
         if await self._client.symbols.thread_get_state(
@@ -1812,7 +2226,7 @@ async def get_state(self) -> Container:
 #### set_state
 
 ```
-set_state(state: dict) -> None
+set_state(state: BinaryStruct) -> None
 ```
 
 Set the ARM64 thread state.
@@ -1820,12 +2234,12 @@ Set the ARM64 thread state.
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
 ```
-async def set_state(self, state: dict) -> None:
+async def set_state(self, state: BinaryStruct) -> None:
     """Set the ARM64 thread state."""
     if await self._client.symbols.thread_set_state(
         self._thread_id,
         ARMThreadFlavors.ARM_THREAD_STATE64,
-        arm_thread_state64_t.build(state),
+        state.build(),
         ARM_THREAD_STATE64_COUNT,
     ):
         raise BadReturnValueError("thread_set_state() failed")
@@ -2000,7 +2414,7 @@ class ProcessSymbol(AbstractSymbol, ClientBound["DarwinClient[DarwinSymbolT_co]"
         """peek string at given address"""
         return await self.process.peek_str(self, encoding)
 
-    async def dl_info(self) -> Container:
+    async def dl_info(self) -> Dl_info:
         """Raise because dl_info is not available for remote process symbols."""
         raise NotImplementedError("dl_info isn't implemented for remote process symbols")
 
@@ -2012,13 +2426,11 @@ class ProcessSymbol(AbstractSymbol, ClientBound["DarwinClient[DarwinSymbolT_co]"
         """Return the image path containing this symbol."""
         return (await self.process.get_symbol_image(await type(self).name(self))).path
 
-    async def get_dl_info(self) -> "Container":
-        dl_info = Dl_info(self._client)
-        sizeof = dl_info.sizeof()
-        async with self._client.safe_malloc(sizeof) as info:
+    async def get_dl_info(self) -> Dl_info:
+        async with self._client.safe_malloc(DL_INFO_SIZE) as info:
             if await self._client.symbols.dladdr(self, info) == 0:
                 await self._client.raise_errno_exception(f"failed to extract info for: {self}")
-            return dl_info.parse(await info.read(sizeof))
+            return await parse_dl_info(self._client, await info.peek(DL_INFO_SIZE))
 
     @property
     def arch(self) -> object:
@@ -2086,7 +2498,7 @@ async def peek_str(self, encoding="utf-8") -> str:
 #### dl_info
 
 ```
-dl_info() -> Container
+dl_info() -> Dl_info
 ```
 
 Raise because dl_info is not available for remote process symbols.
@@ -2094,7 +2506,7 @@ Raise because dl_info is not available for remote process symbols.
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
 ```
-async def dl_info(self) -> Container:
+async def dl_info(self) -> Dl_info:
     """Raise because dl_info is not available for remote process symbols."""
     raise NotImplementedError("dl_info isn't implemented for remote process symbols")
 ```
@@ -2377,6 +2789,23 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         """Wait for the remote process to change state and return status."""
         return await self._client.processes.waitpid(self._pid, flags)
 
+    async def suspend(self) -> None:
+        """Suspend the remote process (undo with `resume()`)."""
+        if await self._client.symbols.pid_suspend(self._pid):
+            await self._client.raise_errno_exception(f"pid_suspend({self._pid}) failed")
+
+    async def resume(self) -> None:
+        """Resume a process suspended by `suspend()`."""
+        if await self._client.symbols.pid_resume(self._pid):
+            await self._client.raise_errno_exception(f"pid_resume({self._pid}) failed")
+
+    async def vm_protect(self, address: int, size: int, protection: int, set_maximum: bool = False) -> None:
+        """Set the protection (VM_PROT_* bits) of a memory range in the remote process."""
+        if await self._client.symbols.mach_vm_protect(
+            await type(self).task(self), address, size, set_maximum, protection
+        ):
+            raise BadReturnValueError("mach_vm_protect() failed")
+
     async def peek(self, address: int, size: int) -> bytes:
         """peek at memory address"""
         async with self._client.safe_malloc(size) as buf, self._client.safe_malloc(8) as p_size:
@@ -2461,7 +2890,7 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         result = []
 
         async with (
-            self._client.safe_malloc(task_dyld_info_data_t.sizeof()) as dyld_info,
+            self._client.safe_malloc(task_dyld_info_data_t.SIZE) as dyld_info,
             self._client.safe_calloc(8) as count,
         ):
             await count.setindex(0, TASK_DYLD_INFO_COUNT)
@@ -2473,8 +2902,8 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             await self.peek(dyld_info_data.all_image_info_addr, dyld_info_data.all_image_info_size)
         )
 
-        buf = await self.peek(all_image_infos.infoArray, all_image_infos.infoArrayCount * dyld_image_info_t.sizeof())
-        for image in Array(all_image_infos.infoArrayCount, dyld_image_info_t).parse(buf):
+        buf = await self.peek(all_image_infos.infoArray, all_image_infos.infoArrayCount * dyld_image_info_t.SIZE)
+        for image in Array(dyld_image_info_t, all_image_infos.infoArrayCount).parse(buf):
             path = await self.peek_str(image.imageFilePath)
             result.append(Image(address=self.get_process_symbol(image.imageLoadAddress), path=path))
         return result
@@ -2492,9 +2921,8 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             if await self._client.symbols.task_threads(await type(self).task_read(self), threads, count):
                 raise BadReturnValueError("task_threads() failed")
 
-            for tid in Array((await count.getindex(0)).c_uint32, Int32ul).parse(
-                await (await threads.getindex(0)).peek(await count.getindex(0) * 4)
-            ):
+            thread_count = (await count.getindex(0)).c_uint32
+            for tid in struct.unpack(f"<{thread_count}I", await (await threads.getindex(0)).peek(thread_count * 4)):
                 result.append(self._thread_class(self._client, tid))
 
         return result
@@ -2528,9 +2956,9 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
                     correct_class = SOCKET_TYPE_DATACLASS[parsed.psi.soi_family][parsed.psi.soi_kind]
 
                     if parsed.psi.soi_kind == so_kind_t.SOCKINFO_TCP:
-                        info = parsed.psi.soi_proto.pri_tcp.tcpsi_ini
+                        info = parsed.psi.soi_proto.tcpsi_ini
                     else:
-                        info = parsed.psi.soi_proto.pri_in
+                        info = parsed.psi.soi_proto
                     result.append(
                         correct_class(
                             fd=fd.proc_fd,
@@ -2542,7 +2970,7 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
                     )
 
                 elif parsed.psi.soi_kind == so_kind_t.SOCKINFO_UN:
-                    result.append(UnixFd(fd=fd.proc_fd, path=parsed.psi.soi_proto.pri_un.unsi_addr.ua_sun.sun_path))
+                    result.append(UnixFd(fd=fd.proc_fd, path=parsed.psi.soi_proto.unsi_addr.ua_sun.sun_path))
 
         return result
 
@@ -2558,7 +2986,7 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
                 if not size:
                     raise BadReturnValueError("proc_pidinfo(PROC_PIDLISTFDS) failed")
 
-                for fd in Array(size // proc_fdinfo.sizeof(), proc_fdinfo).parse(await fdinfo_buf.peek(size)):
+                for fd in Array(proc_fdinfo, size // proc_fdinfo.SIZE).parse(await fdinfo_buf.peek(size)):
                     if fd.proc_fdtype == PROX_FDTYPE_VNODE:
                         # file
                         vs = await self._client.symbols.proc_pidfdinfo(
@@ -2576,7 +3004,7 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
                         result.append(
                             FdStruct(
                                 fd=fd,
-                                struct=vnode_fdinfowithpath.parse(await vi_buf.peek(vnode_fdinfowithpath.sizeof())),
+                                struct=vnode_fdinfowithpath.parse(await vi_buf.peek(vnode_fdinfowithpath.SIZE)),
                             )
                         )
 
@@ -2596,7 +3024,7 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
                                 f"proc_pidinfo(PROC_PIDFDSOCKETINFO) failed ({await self._client.get_last_error()})"
                             )
 
-                        result.append(FdStruct(fd=fd, struct=socket_fdinfo.parse(await vi_buf.peek(vi_size))))
+                        result.append(FdStruct(fd=fd, struct=parse_socket_fdinfo(await vi_buf.peek(vi_size))))
 
                     elif fd.proc_fdtype == PROX_FDTYPE_PIPE:
                         # pipe
@@ -2611,7 +3039,7 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
                                 f"proc_pidinfo(PROC_PIDFDPIPEINFO) failed ({await self._client.get_last_error()})"
                             )
 
-                        result.append(FdStruct(fd=fd, struct=pipe_info.parse(await vi_buf.peek(pipe_info.sizeof()))))
+                        result.append(FdStruct(fd=fd, struct=pipe_info.parse(await vi_buf.peek(pipe_info.SIZE))))
 
                     elif fd.proc_fdtype == PROX_FDTYPE_PSHM:
                         vs = await self._client.symbols.proc_pidfdinfo(
@@ -2624,25 +3052,23 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
                                 f"proc_pidinfo(PROC_PIDFDPSHMINFO) failed ({await self._client.get_last_error()})"
                             )
 
-                        result.append(
-                            FdStruct(fd=fd, struct=pshm_fdinfo.parse(await vi_buf.peek(pshm_fdinfo.sizeof())))
-                        )
+                        result.append(FdStruct(fd=fd, struct=pshm_fdinfo.parse(await vi_buf.peek(pshm_fdinfo.SIZE))))
 
             return result
 
-    async def task_all_info(self) -> Container:
+    async def task_all_info(self) -> proc_taskallinfo:
         """get a list of process opened file descriptors"""
-        async with self._client.safe_malloc(proc_taskallinfo.sizeof()) as pti:
+        async with self._client.safe_malloc(proc_taskallinfo.SIZE) as pti:
             if not await self._client.symbols.proc_pidinfo(
-                self.pid, PROC_PIDTASKALLINFO, 0, pti, proc_taskallinfo.sizeof()
+                self.pid, PROC_PIDTASKALLINFO, 0, pti, proc_taskallinfo.SIZE
             ):
                 raise BadReturnValueError("proc_pidinfo(PROC_PIDTASKALLINFO) failed")
             return await pti.parse(proc_taskallinfo)
 
-    async def task_vm_info(self) -> Container:
+    async def task_vm_info(self) -> task_vm_info_data_t:
         """get TASK_VM_INFO via task_info."""
         async with (
-            self._client.safe_malloc(task_vm_info_data_t.sizeof()) as vm_info,
+            self._client.safe_malloc(task_vm_info_data_t.SIZE) as vm_info,
             self._client.safe_calloc(8) as count,
         ):
             await count.setindex(0, TASK_VM_INFO_COUNT)
@@ -2735,7 +3161,7 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return PurePath(path).name if path else None
 
     @cached_async_method
-    async def _get_pbsd(self) -> Container:
+    async def _get_pbsd(self) -> proc_bsdinfo:
         return (await self.task_all_info()).pbsd
 
     async def name(self) -> str:
@@ -2756,6 +3182,98 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             # blob layout: uint32 type, uint32 length (big-endian), then the identity C-string
             identity = (await buf.peek(size))[8:].split(b"\x00", 1)[0]
         return identity.decode() if identity else None
+
+    async def entitlements(self) -> dict:
+        """Return the entitlements the kernel holds for the running process ({} if it has none)."""
+        size = _CS_BLOB_HEADER_SIZE
+        while True:
+            async with self._client.safe_calloc(size) as buf:
+                if await self._client.symbols.csops(self.pid, CS_OPS_ENTITLEMENTS_BLOB, buf, size) == 0:
+                    blob = await buf.peek(size)
+                    break
+                if await self._client.get_errno() != errno.ERANGE:
+                    await self._client.raise_errno_exception(f"csops(CS_OPS_ENTITLEMENTS_BLOB) failed for {self.pid}")
+                # on ERANGE the kernel fills just the header, carrying the size it needs
+                size = struct.unpack(">I", await buf.peek(4, offset=4))[0]
+        length = struct.unpack(">I", blob[4:_CS_BLOB_HEADER_SIZE])[0]
+        return (
+            plistlib.loads(blob[_CS_BLOB_HEADER_SIZE:length].rstrip(b"\x00")) if length > _CS_BLOB_HEADER_SIZE else {}
+        )
+
+    async def is_sandbox_enforced(self) -> bool:
+        """Return whether the kernel enforces any sandbox profile on the process.
+
+        This is true for a process under a system profile too, not only for a containerized one.
+        """
+        ret = (await self._client.symbols.sandbox_check(self.pid, 0, SANDBOX_FILTER_NONE)).c_int32
+        if ret < 0:
+            await self._client.raise_errno_exception(f"sandbox_check({self.pid}) failed")
+        return ret != 0
+
+    async def sandbox_check(
+        self, operation: str, filter_type: int = SANDBOX_FILTER_NONE, argument: str | None = None
+    ) -> bool:
+        """Return whether the process's sandbox allows `operation` (e.g. "file-read-data", "mach-lookup").
+
+        `filter_type` is one of SANDBOX_FILTER_* and `argument` its value (a path, a mach service name).
+        """
+        args = [self.pid, operation, filter_type | SANDBOX_CHECK_NO_REPORT]
+        if argument is not None:
+            args.append(argument)
+        ret = (await self._client.symbols.sandbox_check(*args, va_list_index=3)).c_int32
+        if ret < 0:
+            await self._client.raise_errno_exception(f"sandbox_check({self.pid}, {operation!r}) failed")
+        return ret == 0
+
+    async def rusage(self) -> rusage_info_v4:
+        """Return the process resource usage (cpu time, footprint, disk io, wakeups) as rusage_info_v4."""
+        async with self._client.safe_malloc(rusage_info_v4.SIZE) as buf:
+            if await self._client.symbols.proc_pid_rusage(self.pid, RUSAGE_INFO_V4, buf):
+                await self._client.raise_errno_exception(f"proc_pid_rusage({self.pid}) failed")
+            return await buf.parse(rusage_info_v4)
+
+    async def jetsam_info(self) -> memorystatus_priority_entry_t:
+        """Return the process jetsam priority, memory limit (MB) and state."""
+        size = memorystatus_priority_entry_t.SIZE
+        async with self._client.safe_malloc(size) as buf:
+            if (
+                await self._client.symbols.memorystatus_control(
+                    MEMORYSTATUS_CMD_GET_PRIORITY_LIST, self.pid, 0, buf, size
+                )
+            ).c_int32 <= 0:
+                await self._client.raise_errno_exception(f"memorystatus_control({self.pid}) failed")
+            return await buf.parse(memorystatus_priority_entry_t)
+
+    async def cwd(self) -> str:
+        """Return the process current working directory."""
+        size = proc_vnodepathinfo.SIZE
+        async with self._client.safe_malloc(size) as buf:
+            if await self._client.symbols.proc_pidinfo(self.pid, PROC_PIDVNODEPATHINFO, 0, buf, size) != size:
+                await self._client.raise_errno_exception(f"proc_pidinfo(PROC_PIDVNODEPATHINFO) failed for {self.pid}")
+            return (await buf.parse(proc_vnodepathinfo)).pvi_cdir.vip_path
+
+    async def children(self) -> list[Self]:
+        """Return the direct children of the process."""
+        n = (await self._client.symbols.proc_listpids(PROC_PPID_ONLY, self.pid, 0, 0)).c_int32
+        async with self._client.safe_malloc(max(n, 1)) as buf:
+            n = (await self._client.symbols.proc_listpids(PROC_PPID_ONLY, self.pid, buf, n)).c_int32
+            if n < 0:
+                await self._client.raise_errno_exception(f"proc_listpids(PROC_PPID_ONLY, {self.pid}) failed")
+            pids = struct.unpack(f"<{n // 4}I", await buf.peek(n // 4 * 4))
+        return [type(self)(self._client, pid) for pid in pids if pid]
+
+    async def priority(self) -> int:
+        """Return the process scheduling priority (nice value)."""
+        await self._client.set_errno(0)
+        ret = (await self._client.symbols.getpriority(PRIO_PROCESS, self.pid)).c_int32
+        if ret == -1 and await self._client.get_errno():
+            await self._client.raise_errno_exception(f"getpriority({self.pid}) failed")
+        return ret
+
+    async def set_priority(self, priority: int) -> None:
+        """Set the process scheduling priority (nice value)."""
+        if await self._client.symbols.setpriority(PRIO_PROCESS, self.pid, priority):
+            await self._client.raise_errno_exception(f"setpriority({self.pid}, {priority}) failed")
 
     async def ppid(self) -> int:
         """Return the parent process id."""
@@ -2808,9 +3326,9 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         """Return the raw PROCARGS2 sysctl buffer."""
         return await self._client.sysctl.get(CTL.KERN, KERN.PROCARGS2, self.pid)
 
-    async def procargs2(self) -> Container:
+    async def procargs2(self) -> procargs2_t:
         """Parse and return the PROCARGS2 buffer."""
-        return procargs2_t.parse(await type(self).raw_procargs2(self))
+        return parse_procargs2(await type(self).raw_procargs2(self))
 
     def preferences(
         self, application_id: str | None = None, *, any_user: bool = False
@@ -2907,6 +3425,30 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
                 raise BadReturnValueError("vm_allocate() failed")
             return self.get_process_symbol(await out_address.getindex(0))
 
+    async def search(self, pattern: bytes) -> list[ProcessSymbol[DarwinSymbolT_co]]:
+        """Return every address `pattern` appears at in the readable memory of the process."""
+        task = await type(self).task_read(self)
+        self_task = await self._client.symbols.mach_task_self()
+        result = []
+        async with self._client.safe_malloc(8) as p_data, self._client.safe_malloc(8) as p_size:
+            for region in await self.regions():
+                if not region.protection.startswith("r"):
+                    continue
+                # map the region into the server and memmem() it there, instead of pulling it all over
+                if await self._client.symbols.mach_vm_read(task, region.start, region.size, p_data, p_size):
+                    continue
+                data = int(await p_data.getindex(0))
+                try:
+                    offset = 0
+                    while hit := int(
+                        await self._client.symbols.memmem(data + offset, region.size - offset, pattern, len(pattern))
+                    ):
+                        result.append(self.get_process_symbol(region.start + hit - data))
+                        offset = hit - data + 1
+                finally:
+                    await self._client.symbols.vm_deallocate(self_task, data, region.size)
+        return result
+
     async def dump_app(self, output_dir: str | PurePath, chunk_size: int = CHUNK_SIZE) -> None:
         """
         Based on:
@@ -2922,15 +3464,17 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
                 # Symbol reads are async, so fetch the header + load commands first and parse locally.
                 # Offsets captured by `Tell` are then relative to the image start.
                 header = await image.address.peek(MACH_HEADER_64_SIZE)
-                sizeofcmds = Int32ul.parse(header[MACH_HEADER_SIZEOFCMDS_OFFSET:][:4])
-                macho_in_memory = mach_header_t.parse(await image.address.peek(MACH_HEADER_64_SIZE + sizeofcmds))
+                sizeofcmds = mach_header_t.parse(header).sizeofcmds
+                macho_in_memory = parse_mach_header(await image.address.peek(MACH_HEADER_64_SIZE + sizeofcmds))
 
                 async with await self._client.fs.open(image.path, "r") as fat_file:
                     # locating the correct MachO offset within the FAT image (if FAT)
-                    magic_in_fs = await fat_file.parse(Int32ul)
+                    (magic_in_fs,) = struct.unpack("<I", await fat_file.read(4))
                     await fat_file.seek(0, SEEK_SET)
                     if magic_in_fs in (FAT_CIGAM, FAT_MAGIC):
-                        parsed_fat = await fat_file.parse(fat_header)
+                        nfat_arch = (await fat_file.parse(fat_header)).nfat_arch
+                        await fat_file.seek(0, SEEK_SET)
+                        parsed_fat = parse_fat_header(await fat_file.read(fat_header.SIZE + nfat_arch * fat_arch.SIZE))
                         for arch in parsed_fat.archs:
                             if (
                                 arch.cputype == macho_in_memory.cputype
@@ -2961,7 +3505,7 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
                             LOAD_COMMAND_TYPE.LC_ENCRYPTION_INFO,
                         ):
                             # cryptid follows cryptoff and cryptsize in both command variants
-                            offset_cryptid = load_command._data_offset + 8
+                            offset_cryptid = load_command.data_offset + 8
                             crypt_offset = load_command.data.cryptoff
                             crypt_size = load_command.data.cryptsize
                             break
@@ -3083,6 +3627,59 @@ Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 async def waitpid(self, flags: int = 0) -> int:
     """Wait for the remote process to change state and return status."""
     return await self._client.processes.waitpid(self._pid, flags)
+```
+
+#### suspend
+
+```
+suspend() -> None
+```
+
+Suspend the remote process (undo with `resume()`).
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+```
+async def suspend(self) -> None:
+    """Suspend the remote process (undo with `resume()`)."""
+    if await self._client.symbols.pid_suspend(self._pid):
+        await self._client.raise_errno_exception(f"pid_suspend({self._pid}) failed")
+```
+
+#### resume
+
+```
+resume() -> None
+```
+
+Resume a process suspended by `suspend()`.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+```
+async def resume(self) -> None:
+    """Resume a process suspended by `suspend()`."""
+    if await self._client.symbols.pid_resume(self._pid):
+        await self._client.raise_errno_exception(f"pid_resume({self._pid}) failed")
+```
+
+#### vm_protect
+
+```
+vm_protect(address: int, size: int, protection: int, set_maximum: bool = False) -> None
+```
+
+Set the protection (VM_PROT\_\* bits) of a memory range in the remote process.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+```
+async def vm_protect(self, address: int, size: int, protection: int, set_maximum: bool = False) -> None:
+    """Set the protection (VM_PROT_* bits) of a memory range in the remote process."""
+    if await self._client.symbols.mach_vm_protect(
+        await type(self).task(self), address, size, set_maximum, protection
+    ):
+        raise BadReturnValueError("mach_vm_protect() failed")
 ```
 
 #### peek
@@ -3276,7 +3873,7 @@ async def images(self) -> list[Image]:
     result = []
 
     async with (
-        self._client.safe_malloc(task_dyld_info_data_t.sizeof()) as dyld_info,
+        self._client.safe_malloc(task_dyld_info_data_t.SIZE) as dyld_info,
         self._client.safe_calloc(8) as count,
     ):
         await count.setindex(0, TASK_DYLD_INFO_COUNT)
@@ -3288,8 +3885,8 @@ async def images(self) -> list[Image]:
         await self.peek(dyld_info_data.all_image_info_addr, dyld_info_data.all_image_info_size)
     )
 
-    buf = await self.peek(all_image_infos.infoArray, all_image_infos.infoArrayCount * dyld_image_info_t.sizeof())
-    for image in Array(all_image_infos.infoArrayCount, dyld_image_info_t).parse(buf):
+    buf = await self.peek(all_image_infos.infoArray, all_image_infos.infoArrayCount * dyld_image_info_t.SIZE)
+    for image in Array(dyld_image_info_t, all_image_infos.infoArrayCount).parse(buf):
         path = await self.peek_str(image.imageFilePath)
         result.append(Image(address=self.get_process_symbol(image.imageLoadAddress), path=path))
     return result
@@ -3331,9 +3928,8 @@ async def threads(self) -> list[Thread]:
         if await self._client.symbols.task_threads(await type(self).task_read(self), threads, count):
             raise BadReturnValueError("task_threads() failed")
 
-        for tid in Array((await count.getindex(0)).c_uint32, Int32ul).parse(
-            await (await threads.getindex(0)).peek(await count.getindex(0) * 4)
-        ):
+        thread_count = (await count.getindex(0)).c_uint32
+        for tid in struct.unpack(f"<{thread_count}I", await (await threads.getindex(0)).peek(thread_count * 4)):
             result.append(self._thread_class(self._client, tid))
 
     return result
@@ -3374,9 +3970,9 @@ async def fds(self) -> list[Fd]:
                 correct_class = SOCKET_TYPE_DATACLASS[parsed.psi.soi_family][parsed.psi.soi_kind]
 
                 if parsed.psi.soi_kind == so_kind_t.SOCKINFO_TCP:
-                    info = parsed.psi.soi_proto.pri_tcp.tcpsi_ini
+                    info = parsed.psi.soi_proto.tcpsi_ini
                 else:
-                    info = parsed.psi.soi_proto.pri_in
+                    info = parsed.psi.soi_proto
                 result.append(
                     correct_class(
                         fd=fd.proc_fd,
@@ -3388,7 +3984,7 @@ async def fds(self) -> list[Fd]:
                 )
 
             elif parsed.psi.soi_kind == so_kind_t.SOCKINFO_UN:
-                result.append(UnixFd(fd=fd.proc_fd, path=parsed.psi.soi_proto.pri_un.unsi_addr.ua_sun.sun_path))
+                result.append(UnixFd(fd=fd.proc_fd, path=parsed.psi.soi_proto.unsi_addr.ua_sun.sun_path))
 
     return result
 ```
@@ -3416,7 +4012,7 @@ async def fd_structs(self) -> list[FdStruct]:
             if not size:
                 raise BadReturnValueError("proc_pidinfo(PROC_PIDLISTFDS) failed")
 
-            for fd in Array(size // proc_fdinfo.sizeof(), proc_fdinfo).parse(await fdinfo_buf.peek(size)):
+            for fd in Array(proc_fdinfo, size // proc_fdinfo.SIZE).parse(await fdinfo_buf.peek(size)):
                 if fd.proc_fdtype == PROX_FDTYPE_VNODE:
                     # file
                     vs = await self._client.symbols.proc_pidfdinfo(
@@ -3434,7 +4030,7 @@ async def fd_structs(self) -> list[FdStruct]:
                     result.append(
                         FdStruct(
                             fd=fd,
-                            struct=vnode_fdinfowithpath.parse(await vi_buf.peek(vnode_fdinfowithpath.sizeof())),
+                            struct=vnode_fdinfowithpath.parse(await vi_buf.peek(vnode_fdinfowithpath.SIZE)),
                         )
                     )
 
@@ -3454,7 +4050,7 @@ async def fd_structs(self) -> list[FdStruct]:
                             f"proc_pidinfo(PROC_PIDFDSOCKETINFO) failed ({await self._client.get_last_error()})"
                         )
 
-                    result.append(FdStruct(fd=fd, struct=socket_fdinfo.parse(await vi_buf.peek(vi_size))))
+                    result.append(FdStruct(fd=fd, struct=parse_socket_fdinfo(await vi_buf.peek(vi_size))))
 
                 elif fd.proc_fdtype == PROX_FDTYPE_PIPE:
                     # pipe
@@ -3469,7 +4065,7 @@ async def fd_structs(self) -> list[FdStruct]:
                             f"proc_pidinfo(PROC_PIDFDPIPEINFO) failed ({await self._client.get_last_error()})"
                         )
 
-                    result.append(FdStruct(fd=fd, struct=pipe_info.parse(await vi_buf.peek(pipe_info.sizeof()))))
+                    result.append(FdStruct(fd=fd, struct=pipe_info.parse(await vi_buf.peek(pipe_info.SIZE))))
 
                 elif fd.proc_fdtype == PROX_FDTYPE_PSHM:
                     vs = await self._client.symbols.proc_pidfdinfo(
@@ -3482,9 +4078,7 @@ async def fd_structs(self) -> list[FdStruct]:
                             f"proc_pidinfo(PROC_PIDFDPSHMINFO) failed ({await self._client.get_last_error()})"
                         )
 
-                    result.append(
-                        FdStruct(fd=fd, struct=pshm_fdinfo.parse(await vi_buf.peek(pshm_fdinfo.sizeof())))
-                    )
+                    result.append(FdStruct(fd=fd, struct=pshm_fdinfo.parse(await vi_buf.peek(pshm_fdinfo.SIZE))))
 
         return result
 ```
@@ -3492,7 +4086,7 @@ async def fd_structs(self) -> list[FdStruct]:
 #### task_all_info
 
 ```
-task_all_info() -> Container
+task_all_info() -> proc_taskallinfo
 ```
 
 get a list of process opened file descriptors
@@ -3500,11 +4094,11 @@ get a list of process opened file descriptors
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
 ```
-async def task_all_info(self) -> Container:
+async def task_all_info(self) -> proc_taskallinfo:
     """get a list of process opened file descriptors"""
-    async with self._client.safe_malloc(proc_taskallinfo.sizeof()) as pti:
+    async with self._client.safe_malloc(proc_taskallinfo.SIZE) as pti:
         if not await self._client.symbols.proc_pidinfo(
-            self.pid, PROC_PIDTASKALLINFO, 0, pti, proc_taskallinfo.sizeof()
+            self.pid, PROC_PIDTASKALLINFO, 0, pti, proc_taskallinfo.SIZE
         ):
             raise BadReturnValueError("proc_pidinfo(PROC_PIDTASKALLINFO) failed")
         return await pti.parse(proc_taskallinfo)
@@ -3513,7 +4107,7 @@ async def task_all_info(self) -> Container:
 #### task_vm_info
 
 ```
-task_vm_info() -> Container
+task_vm_info() -> task_vm_info_data_t
 ```
 
 get TASK_VM_INFO via task_info.
@@ -3521,10 +4115,10 @@ get TASK_VM_INFO via task_info.
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
 ```
-async def task_vm_info(self) -> Container:
+async def task_vm_info(self) -> task_vm_info_data_t:
     """get TASK_VM_INFO via task_info."""
     async with (
-        self._client.safe_malloc(task_vm_info_data_t.sizeof()) as vm_info,
+        self._client.safe_malloc(task_vm_info_data_t.SIZE) as vm_info,
         self._client.safe_calloc(8) as count,
     ):
         await count.setindex(0, TASK_VM_INFO_COUNT)
@@ -3770,6 +4364,210 @@ async def bundle_id(self) -> str | None:
     return identity.decode() if identity else None
 ```
 
+#### entitlements
+
+```
+entitlements() -> dict
+```
+
+Return the entitlements the kernel holds for the running process ({} if it has none).
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+```
+async def entitlements(self) -> dict:
+    """Return the entitlements the kernel holds for the running process ({} if it has none)."""
+    size = _CS_BLOB_HEADER_SIZE
+    while True:
+        async with self._client.safe_calloc(size) as buf:
+            if await self._client.symbols.csops(self.pid, CS_OPS_ENTITLEMENTS_BLOB, buf, size) == 0:
+                blob = await buf.peek(size)
+                break
+            if await self._client.get_errno() != errno.ERANGE:
+                await self._client.raise_errno_exception(f"csops(CS_OPS_ENTITLEMENTS_BLOB) failed for {self.pid}")
+            # on ERANGE the kernel fills just the header, carrying the size it needs
+            size = struct.unpack(">I", await buf.peek(4, offset=4))[0]
+    length = struct.unpack(">I", blob[4:_CS_BLOB_HEADER_SIZE])[0]
+    return (
+        plistlib.loads(blob[_CS_BLOB_HEADER_SIZE:length].rstrip(b"\x00")) if length > _CS_BLOB_HEADER_SIZE else {}
+    )
+```
+
+#### is_sandbox_enforced
+
+```
+is_sandbox_enforced() -> bool
+```
+
+Return whether the kernel enforces any sandbox profile on the process.
+
+This is true for a process under a system profile too, not only for a containerized one.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+```
+async def is_sandbox_enforced(self) -> bool:
+    """Return whether the kernel enforces any sandbox profile on the process.
+
+    This is true for a process under a system profile too, not only for a containerized one.
+    """
+    ret = (await self._client.symbols.sandbox_check(self.pid, 0, SANDBOX_FILTER_NONE)).c_int32
+    if ret < 0:
+        await self._client.raise_errno_exception(f"sandbox_check({self.pid}) failed")
+    return ret != 0
+```
+
+#### sandbox_check
+
+```
+sandbox_check(operation: str, filter_type: int = SANDBOX_FILTER_NONE, argument: str | None = None) -> bool
+```
+
+Return whether the process's sandbox allows `operation` (e.g. "file-read-data", "mach-lookup").
+
+`filter_type` is one of SANDBOX_FILTER\_\* and `argument` its value (a path, a mach service name).
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+```
+async def sandbox_check(
+    self, operation: str, filter_type: int = SANDBOX_FILTER_NONE, argument: str | None = None
+) -> bool:
+    """Return whether the process's sandbox allows `operation` (e.g. "file-read-data", "mach-lookup").
+
+    `filter_type` is one of SANDBOX_FILTER_* and `argument` its value (a path, a mach service name).
+    """
+    args = [self.pid, operation, filter_type | SANDBOX_CHECK_NO_REPORT]
+    if argument is not None:
+        args.append(argument)
+    ret = (await self._client.symbols.sandbox_check(*args, va_list_index=3)).c_int32
+    if ret < 0:
+        await self._client.raise_errno_exception(f"sandbox_check({self.pid}, {operation!r}) failed")
+    return ret == 0
+```
+
+#### rusage
+
+```
+rusage() -> rusage_info_v4
+```
+
+Return the process resource usage (cpu time, footprint, disk io, wakeups) as rusage_info_v4.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+```
+async def rusage(self) -> rusage_info_v4:
+    """Return the process resource usage (cpu time, footprint, disk io, wakeups) as rusage_info_v4."""
+    async with self._client.safe_malloc(rusage_info_v4.SIZE) as buf:
+        if await self._client.symbols.proc_pid_rusage(self.pid, RUSAGE_INFO_V4, buf):
+            await self._client.raise_errno_exception(f"proc_pid_rusage({self.pid}) failed")
+        return await buf.parse(rusage_info_v4)
+```
+
+#### jetsam_info
+
+```
+jetsam_info() -> memorystatus_priority_entry_t
+```
+
+Return the process jetsam priority, memory limit (MB) and state.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+```
+async def jetsam_info(self) -> memorystatus_priority_entry_t:
+    """Return the process jetsam priority, memory limit (MB) and state."""
+    size = memorystatus_priority_entry_t.SIZE
+    async with self._client.safe_malloc(size) as buf:
+        if (
+            await self._client.symbols.memorystatus_control(
+                MEMORYSTATUS_CMD_GET_PRIORITY_LIST, self.pid, 0, buf, size
+            )
+        ).c_int32 <= 0:
+            await self._client.raise_errno_exception(f"memorystatus_control({self.pid}) failed")
+        return await buf.parse(memorystatus_priority_entry_t)
+```
+
+#### cwd
+
+```
+cwd() -> str
+```
+
+Return the process current working directory.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+```
+async def cwd(self) -> str:
+    """Return the process current working directory."""
+    size = proc_vnodepathinfo.SIZE
+    async with self._client.safe_malloc(size) as buf:
+        if await self._client.symbols.proc_pidinfo(self.pid, PROC_PIDVNODEPATHINFO, 0, buf, size) != size:
+            await self._client.raise_errno_exception(f"proc_pidinfo(PROC_PIDVNODEPATHINFO) failed for {self.pid}")
+        return (await buf.parse(proc_vnodepathinfo)).pvi_cdir.vip_path
+```
+
+#### children
+
+```
+children() -> list[Self]
+```
+
+Return the direct children of the process.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+```
+async def children(self) -> list[Self]:
+    """Return the direct children of the process."""
+    n = (await self._client.symbols.proc_listpids(PROC_PPID_ONLY, self.pid, 0, 0)).c_int32
+    async with self._client.safe_malloc(max(n, 1)) as buf:
+        n = (await self._client.symbols.proc_listpids(PROC_PPID_ONLY, self.pid, buf, n)).c_int32
+        if n < 0:
+            await self._client.raise_errno_exception(f"proc_listpids(PROC_PPID_ONLY, {self.pid}) failed")
+        pids = struct.unpack(f"<{n // 4}I", await buf.peek(n // 4 * 4))
+    return [type(self)(self._client, pid) for pid in pids if pid]
+```
+
+#### priority
+
+```
+priority() -> int
+```
+
+Return the process scheduling priority (nice value).
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+```
+async def priority(self) -> int:
+    """Return the process scheduling priority (nice value)."""
+    await self._client.set_errno(0)
+    ret = (await self._client.symbols.getpriority(PRIO_PROCESS, self.pid)).c_int32
+    if ret == -1 and await self._client.get_errno():
+        await self._client.raise_errno_exception(f"getpriority({self.pid}) failed")
+    return ret
+```
+
+#### set_priority
+
+```
+set_priority(priority: int) -> None
+```
+
+Set the process scheduling priority (nice value).
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+```
+async def set_priority(self, priority: int) -> None:
+    """Set the process scheduling priority (nice value)."""
+    if await self._client.symbols.setpriority(PRIO_PROCESS, self.pid, priority):
+        await self._client.raise_errno_exception(f"setpriority({self.pid}, {priority}) failed")
+```
+
 #### ppid
 
 ```
@@ -3942,7 +4740,7 @@ async def raw_procargs2(self) -> bytes:
 #### procargs2
 
 ```
-procargs2() -> Container
+procargs2() -> procargs2_t
 ```
 
 Parse and return the PROCARGS2 buffer.
@@ -3950,9 +4748,9 @@ Parse and return the PROCARGS2 buffer.
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
 ```
-async def procargs2(self) -> Container:
+async def procargs2(self) -> procargs2_t:
     """Parse and return the PROCARGS2 buffer."""
-    return procargs2_t.parse(await type(self).raw_procargs2(self))
+    return parse_procargs2(await type(self).raw_procargs2(self))
 ```
 
 #### preferences
@@ -4124,6 +4922,42 @@ async def vm_allocate(self, size: int) -> ProcessSymbol[DarwinSymbolT_co]:
         return self.get_process_symbol(await out_address.getindex(0))
 ```
 
+#### search
+
+```
+search(pattern: bytes) -> list[ProcessSymbol[DarwinSymbolT_co]]
+```
+
+Return every address `pattern` appears at in the readable memory of the process.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+```
+async def search(self, pattern: bytes) -> list[ProcessSymbol[DarwinSymbolT_co]]:
+    """Return every address `pattern` appears at in the readable memory of the process."""
+    task = await type(self).task_read(self)
+    self_task = await self._client.symbols.mach_task_self()
+    result = []
+    async with self._client.safe_malloc(8) as p_data, self._client.safe_malloc(8) as p_size:
+        for region in await self.regions():
+            if not region.protection.startswith("r"):
+                continue
+            # map the region into the server and memmem() it there, instead of pulling it all over
+            if await self._client.symbols.mach_vm_read(task, region.start, region.size, p_data, p_size):
+                continue
+            data = int(await p_data.getindex(0))
+            try:
+                offset = 0
+                while hit := int(
+                    await self._client.symbols.memmem(data + offset, region.size - offset, pattern, len(pattern))
+                ):
+                    result.append(self.get_process_symbol(region.start + hit - data))
+                    offset = hit - data + 1
+            finally:
+                await self._client.symbols.vm_deallocate(self_task, data, region.size)
+    return result
+```
+
 #### dump_app
 
 ```
@@ -4150,15 +4984,17 @@ async def dump_app(self, output_dir: str | PurePath, chunk_size: int = CHUNK_SIZ
             # Symbol reads are async, so fetch the header + load commands first and parse locally.
             # Offsets captured by `Tell` are then relative to the image start.
             header = await image.address.peek(MACH_HEADER_64_SIZE)
-            sizeofcmds = Int32ul.parse(header[MACH_HEADER_SIZEOFCMDS_OFFSET:][:4])
-            macho_in_memory = mach_header_t.parse(await image.address.peek(MACH_HEADER_64_SIZE + sizeofcmds))
+            sizeofcmds = mach_header_t.parse(header).sizeofcmds
+            macho_in_memory = parse_mach_header(await image.address.peek(MACH_HEADER_64_SIZE + sizeofcmds))
 
             async with await self._client.fs.open(image.path, "r") as fat_file:
                 # locating the correct MachO offset within the FAT image (if FAT)
-                magic_in_fs = await fat_file.parse(Int32ul)
+                (magic_in_fs,) = struct.unpack("<I", await fat_file.read(4))
                 await fat_file.seek(0, SEEK_SET)
                 if magic_in_fs in (FAT_CIGAM, FAT_MAGIC):
-                    parsed_fat = await fat_file.parse(fat_header)
+                    nfat_arch = (await fat_file.parse(fat_header)).nfat_arch
+                    await fat_file.seek(0, SEEK_SET)
+                    parsed_fat = parse_fat_header(await fat_file.read(fat_header.SIZE + nfat_arch * fat_arch.SIZE))
                     for arch in parsed_fat.archs:
                         if (
                             arch.cputype == macho_in_memory.cputype
@@ -4189,7 +5025,7 @@ async def dump_app(self, output_dir: str | PurePath, chunk_size: int = CHUNK_SIZ
                         LOAD_COMMAND_TYPE.LC_ENCRYPTION_INFO,
                     ):
                         # cryptid follows cryptoff and cryptsize in both command variants
-                        offset_cryptid = load_command._data_offset + 8
+                        offset_cryptid = load_command.data_offset + 8
                         crypt_offset = load_command.data.cryptoff
                         crypt_size = load_command.data.cryptsize
                         break
@@ -4421,9 +5257,9 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
     async def list(self) -> list[Process[DarwinSymbolT_co]]:
         """list all currently running processes"""
         n = await self._client.symbols.proc_listallpids(0, 0)
-        pid_buf_size = pid_t.sizeof() * n
+        pid_buf_size = 4 * n
         async with self._client.safe_malloc(pid_buf_size) as pid_buf:
-            pid_buf.item_size = pid_t.sizeof()
+            pid_buf.item_size = 4
             n = await self._client.symbols.proc_listallpids(pid_buf, pid_buf_size)
 
             result = []
@@ -4500,7 +5336,7 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
 
             await self._client.symbols.mach_port_deallocate(mach_task_self, await p_psets.getindex(0, 0))
             await self._client.symbols.vm_deallocate(
-                mach_task_self, await p_psets.getindex(0), await p_pset_count.getindex(0) * mach_port_t.sizeof()
+                mach_task_self, await p_psets.getindex(0), await p_pset_count.getindex(0) * 4
             )
 
             if (
@@ -4515,7 +5351,7 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
             task_count = int(await p_task_count.getindex(0))
             tasks_ptr = await p_tasks.getindex(0)
             tasks = list(struct.unpack(f"<{task_count}I", await tasks_ptr.peek(task_count * 4))) if task_count else []
-            await self._client.symbols.vm_deallocate(mach_task_self, tasks_ptr, task_count * mach_port_t.sizeof())
+            await self._client.symbols.vm_deallocate(mach_task_self, tasks_ptr, task_count * 4)
 
         # move our own task to the end so its (self-referential) ports come last, matching lsmp
         for i, task in enumerate(tasks):
@@ -4585,7 +5421,7 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
         """
         async with (
             self._client.safe_malloc(4) as p_count,
-            self._client.safe_malloc(ipc_info_port_t.sizeof() * EXC_TYPES_COUNT) as ports_info,
+            self._client.safe_malloc(ipc_info_port_t.SIZE * EXC_TYPES_COUNT) as ports_info,
             self._client.safe_malloc(4 * EXC_TYPES_COUNT) as masks,
             self._client.safe_malloc(4 * EXC_TYPES_COUNT) as behaviors,
             self._client.safe_malloc(4 * EXC_TYPES_COUNT) as flavors,
@@ -4600,7 +5436,7 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
             mask_vals = struct.unpack(f"<{count}I", await masks.peek(4 * count))
             behavior_vals = struct.unpack(f"<{count}I", await behaviors.peek(4 * count))
             flavor_vals = struct.unpack(f"<{count}I", await flavors.peek(4 * count))
-            port_infos = await ports_info.parse(Array(count, ipc_info_port_t))
+            port_infos = Array(ipc_info_port_t, count).parse(await ports_info.peek(count * ipc_info_port_t.SIZE))
 
             result: dict[int, MachPortExceptionInfo] = {}
             for i in range(count):
@@ -4649,7 +5485,7 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
         async with (
             self._client.safe_malloc(4) as p_kotype,
             self._client.safe_malloc(4) as p_kobject,
-            self._client.safe_malloc(thread_identifier_info.sizeof()) as th_info,
+            self._client.safe_malloc(thread_identifier_info.SIZE) as th_info,
             self._client.safe_malloc(4) as p_info_count,
         ):
             p_kotype.item_size = 4
@@ -4685,18 +5521,16 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
 
             table_count = int((await p_table_count.getindex(0)).c_uint32)
             table_ptr = await p_table.getindex(0)
-            entries = list(await table_ptr.parse(Array(table_count, ipc_info_name_t))) if table_count else []
+            entries = Array(ipc_info_name_t, table_count).parse(
+                await table_ptr.peek(table_count * ipc_info_name_t.SIZE)
+            )
             if table_ptr:
-                await self._client.symbols.vm_deallocate(
-                    mach_task_self, table_ptr, table_count * ipc_info_name_t.sizeof()
-                )
+                await self._client.symbols.vm_deallocate(mach_task_self, table_ptr, table_count * ipc_info_name_t.SIZE)
 
             tree_ptr = await p_tree.getindex(0)
             tree_count = int((await p_tree_count.getindex(0)).c_uint32)
             if tree_ptr and tree_count:
-                await self._client.symbols.vm_deallocate(
-                    mach_task_self, tree_ptr, tree_count * ipc_info_name_t.sizeof()
-                )
+                await self._client.symbols.vm_deallocate(mach_task_self, tree_ptr, tree_count * ipc_info_name_t.SIZE)
             return entries
 
     async def _classify_port_entry(
@@ -4960,9 +5794,9 @@ Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 async def list(self) -> list[Process[DarwinSymbolT_co]]:
     """list all currently running processes"""
     n = await self._client.symbols.proc_listallpids(0, 0)
-    pid_buf_size = pid_t.sizeof() * n
+    pid_buf_size = 4 * n
     async with self._client.safe_malloc(pid_buf_size) as pid_buf:
-        pid_buf.item_size = pid_t.sizeof()
+        pid_buf.item_size = 4
         n = await self._client.symbols.proc_listallpids(pid_buf, pid_buf_size)
 
         result = []
@@ -5830,7 +6664,7 @@ class IOService(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
 
     @classmethod
     async def create(cls, client: "DarwinClient[DarwinSymbolT_co]", service: int) -> Self:
-        async with client.safe_malloc(io_name_t.sizeof()) as name:
+        async with client.safe_malloc(IO_NAME_SIZE) as name:
             if await client.symbols.IORegistryEntryGetName(service, name):
                 raise BadReturnValueError("IORegistryEntryGetName failed")
             name = await name.peek_str()
@@ -5846,7 +6680,7 @@ class IOService(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             return await (await p_properties.getindex(0)).py(dict)
 
     async def _iter(self) -> "AsyncGenerator[IOService[DarwinSymbolT_co]]":
-        async with self._client.safe_malloc(io_object_t.sizeof()) as p_child_iter:
+        async with self._client.safe_malloc(8) as p_child_iter:
             if await self._client.symbols.IORegistryEntryGetChildIterator(self._service, kIOServicePlane, p_child_iter):
                 raise BadReturnValueError("IORegistryEntryGetChildIterator failed")
             child_iter = await p_child_iter.getindex(0)
@@ -5914,7 +6748,7 @@ class IORegistry(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSy
         return await PowerSourceService.create(self._client, service)
 
     async def root(self) -> IOService[DarwinSymbolT_co]:
-        async with self._client.safe_malloc(mach_port_t.sizeof()) as p_master_port:
+        async with self._client.safe_malloc(4) as p_master_port:
             await self._client.symbols.IOMasterPort(MACH_PORT_NULL, p_master_port)
             return await IOService.create(
                 self._client, await self._client.symbols.IORegistryGetRootEntry(await p_master_port.getindex(0))
@@ -6072,7 +6906,7 @@ class XPCObject(AbstractDarwinSymbol, Generic[DarwinSymbolT_co]):
     def endianness(self) -> str:
         return self._client._endianness
 
-    async def get_dl_info(self) -> Container:
+    async def get_dl_info(self) -> Dl_info:
         return await self._sym.get_dl_info()
 
     async def type(self) -> int:
