@@ -28,7 +28,6 @@ from bytestruct import (
 from rpcclient.core.structs.consts import AF_INET, AF_INET6
 from rpcclient.core.structs.generic import (
     UNIX_PATH_MAX,
-    Record,
     gid_t,
     long,
     mode_t,
@@ -102,9 +101,9 @@ class stat32(BinaryStruct):
     st_uid: uid_t  # user-id of owner
     st_gid: gid_t  # group-id of owner
     st_rdev: dev_t  # device type, for special file inode
-    st_atimespec: Annotated[timespec, Record(timespec)]  # time of last access
-    st_mtimespec: Annotated[timespec, Record(timespec)]  # time of last data modification
-    st_ctimespec: Annotated[timespec, Record(timespec)]  # time of last file status change
+    st_atimespec: Annotated[timespec, timespec]  # time of last access
+    st_mtimespec: Annotated[timespec, timespec]  # time of last data modification
+    st_ctimespec: Annotated[timespec, timespec]  # time of last file status change
     st_size: off_t  # file size, in bytes
     st_blocks: blkcnt_t  # blocks allocated for file
     st_blksize: blksize_t  # optimal blocksize for I/O
@@ -137,10 +136,10 @@ class stat64(BinaryStruct):
     st_gid: gid_t  # group-id of owner
     st_rdev: dev_t  # device type, for special file inode
     _pad1: Annotated[bytes, Bytes(4)] = field(default=bytes(4), init=False, repr=False)
-    st_atimespec: Annotated[timespec, Record(timespec)]  # time of last access
-    st_mtimespec: Annotated[timespec, Record(timespec)]  # time of last data modification
-    st_ctimespec: Annotated[timespec, Record(timespec)]  # time of last file status change
-    st_birthtimespec: Annotated[timespec, Record(timespec)]  # time of file creation(birth)
+    st_atimespec: Annotated[timespec, timespec]  # time of last access
+    st_mtimespec: Annotated[timespec, timespec]  # time of last data modification
+    st_ctimespec: Annotated[timespec, timespec]  # time of last file status change
+    st_birthtimespec: Annotated[timespec, timespec]  # time of file creation(birth)
     st_size: off_t
     st_blocks: blkcnt_t  # blocks allocated for file
     st_blksize: blksize_t  # optimal blocksize for I/O
@@ -399,8 +398,8 @@ class proc_taskinfo(BinaryStruct):
 
 @dataclass
 class proc_taskallinfo(BinaryStruct):
-    pbsd: Annotated[proc_bsdinfo, Record(proc_bsdinfo)]
-    ptinfo: Annotated[proc_taskinfo, Record(proc_taskinfo)]
+    pbsd: Annotated[proc_bsdinfo, proc_bsdinfo]
+    ptinfo: Annotated[proc_taskinfo, proc_taskinfo]
 
 
 @dataclass
@@ -470,7 +469,7 @@ class vinfo_stat(BinaryStruct):
 
 @dataclass
 class vnode_info(BinaryStruct):
-    vi_stat: Annotated[vinfo_stat, Record(vinfo_stat)]
+    vi_stat: Annotated[vinfo_stat, vinfo_stat]
     vi_type: i32
     vi_pad: i32
     vi_fsid: fsid_t
@@ -478,20 +477,20 @@ class vnode_info(BinaryStruct):
 
 @dataclass
 class vnode_info_path(BinaryStruct):
-    vip_vi: Annotated[vnode_info, Record(vnode_info)]
+    vip_vi: Annotated[vnode_info, vnode_info]
     vip_path: Annotated[str, PaddedString(MAXPATHLEN, errors="replace")]
 
 
 @dataclass
 class vnode_fdinfowithpath(BinaryStruct):
-    pfi: Annotated[proc_fileinfo, Record(proc_fileinfo)]
-    pvip: Annotated[vnode_info_path, Record(vnode_info_path)]
+    pfi: Annotated[proc_fileinfo, proc_fileinfo]
+    pvip: Annotated[vnode_info_path, vnode_info_path]
 
 
 @dataclass
 class proc_vnodepathinfo(BinaryStruct):
-    pvi_cdir: Annotated[vnode_info_path, Record(vnode_info_path)]
-    pvi_rdir: Annotated[vnode_info_path, Record(vnode_info_path)]
+    pvi_cdir: Annotated[vnode_info_path, vnode_info_path]
+    pvi_rdir: Annotated[vnode_info_path, vnode_info_path]
 
 
 RUSAGE_INFO_V4 = 4
@@ -629,15 +628,15 @@ class in_sockinfo(BinaryStruct):
     _pad3: Annotated[bytes, Bytes(2)] = field(default=bytes(2), init=False, repr=False)
     rfu_1: uint32_t
     # protocol dependent part
-    insi_faddr: Annotated[in_sockinfo_addr, Record(in_sockinfo_addr)]
-    insi_laddr: Annotated[in_sockinfo_addr, Record(in_sockinfo_addr)]
-    insi_v4: Annotated[in_sockinfo_v4, Record(in_sockinfo_v4)]
-    insi_v6: Annotated[in_sockinfo_v6, Record(in_sockinfo_v6)]
+    insi_faddr: Annotated[in_sockinfo_addr, in_sockinfo_addr]
+    insi_laddr: Annotated[in_sockinfo_addr, in_sockinfo_addr]
+    insi_v4: Annotated[in_sockinfo_v4, in_sockinfo_v4]
+    insi_v6: Annotated[in_sockinfo_v6, in_sockinfo_v6]
 
 
 @dataclass
 class tcp_sockinfo(BinaryStruct):
-    tcpsi_ini: Annotated[in_sockinfo, Record(in_sockinfo)]
+    tcpsi_ini: Annotated[in_sockinfo, in_sockinfo]
     tcpsi_state: i32
     tcpsi_timer: Annotated[list[int], Array(i32, TSI_T_NTIMERS)]
     tcpsi_mss: i32
@@ -674,8 +673,8 @@ class un_sockinfo_addr(BinaryStruct):
 class un_sockinfo(BinaryStruct):
     unsi_conn_so: uint64_t
     unsi_conn_pcb: uint64_t
-    unsi_addr: Annotated[un_sockinfo_addr, Record(un_sockinfo_addr)]
-    unsi_caddr: Annotated[un_sockinfo_addr, Record(un_sockinfo_addr)]
+    unsi_addr: Annotated[un_sockinfo_addr, un_sockinfo_addr]
+    unsi_caddr: Annotated[un_sockinfo_addr, un_sockinfo_addr]
     _pad1: Annotated[bytes, Bytes(2)] = field(default=bytes(2), init=False, repr=False)
 
 
@@ -734,7 +733,7 @@ class so_family_t(OpenIntEnum):
 
 @dataclass
 class socket_info(BinaryStruct):
-    soi_stat: Annotated[vinfo_stat, Record(vinfo_stat)]
+    soi_stat: Annotated[vinfo_stat, vinfo_stat]
     soi_so: uint64_t  # opaque handle of socket
     soi_pcb: uint64_t  # opaque handle of protocol control block
     soi_type: i32
@@ -749,8 +748,8 @@ class socket_info(BinaryStruct):
     soi_timeo: short
     soi_error: u_short
     soi_oobmark: uint32_t
-    soi_rcv: Annotated[sockbuf_info, Record(sockbuf_info)]
-    soi_snd: Annotated[sockbuf_info, Record(sockbuf_info)]
+    soi_rcv: Annotated[sockbuf_info, sockbuf_info]
+    soi_snd: Annotated[sockbuf_info, sockbuf_info]
     soi_kind: Annotated[so_kind_t, u32]
     rfu_1: uint32_t  # reserved
     # the protocol dependent part, as parsed by parse_socket_fdinfo()
@@ -769,8 +768,8 @@ SOCKET_INFO_PROTOCOLS: dict[int, type[BinaryStruct]] = {
 
 @dataclass
 class socket_fdinfo(BinaryStruct):
-    pfi: Annotated[proc_fileinfo, Record(proc_fileinfo)]
-    psi: Annotated[socket_info, Record(socket_info)]
+    pfi: Annotated[proc_fileinfo, proc_fileinfo]
+    psi: Annotated[socket_info, socket_info]
 
 
 def parse_socket_fdinfo(data: bytes) -> socket_fdinfo:
@@ -784,7 +783,7 @@ def parse_socket_fdinfo(data: bytes) -> socket_fdinfo:
 
 @dataclass
 class pipe_info(BinaryStruct):
-    pipe_stat: Annotated[vinfo_stat, Record(vinfo_stat)]
+    pipe_stat: Annotated[vinfo_stat, vinfo_stat]
     pipe_handle: uint64_t
     pipe_peerhandle: uint64_t
     pipe_status: i32
@@ -793,21 +792,21 @@ class pipe_info(BinaryStruct):
 
 @dataclass
 class pipe_fdinfo(BinaryStruct):
-    pfi: Annotated[proc_fileinfo, Record(proc_fileinfo)]
-    pipeinfo: Annotated[pipe_info, Record(pipe_info)]
+    pfi: Annotated[proc_fileinfo, proc_fileinfo]
+    pipeinfo: Annotated[pipe_info, pipe_info]
 
 
 @dataclass
 class pshm_info(BinaryStruct):
-    pshm_stat: Annotated[vinfo_stat, Record(vinfo_stat)]
+    pshm_stat: Annotated[vinfo_stat, vinfo_stat]
     pshm_mappaddr: uint64_t
     pshm_name: Annotated[str, PaddedString(MAXPATHLEN, errors="replace")]
 
 
 @dataclass
 class pshm_fdinfo(BinaryStruct):
-    pfi: Annotated[proc_fileinfo, Record(proc_fileinfo)]
-    pshminfo: Annotated[pshm_info, Record(pshm_info)]
+    pfi: Annotated[proc_fileinfo, proc_fileinfo]
+    pshminfo: Annotated[pshm_info, pshm_info]
 
 
 @dataclass

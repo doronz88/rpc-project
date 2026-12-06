@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from enum import IntFlag
 from typing import TYPE_CHECKING, Annotated, Any, TypeVar
 
-from bytestruct import BinaryStruct, Bytes, Format, PaddedString, i16, i64, u8, u16, u16be, u32, u32be, u64
+from bytestruct import BinaryStruct, Bytes, PaddedString, i16, i64, u8, u16, u16be, u32, u32be, u64
 
 from rpcclient.core.structs.consts import AF_INET, AF_INET6, AF_UNIX
 
@@ -28,25 +28,6 @@ gid_t = u32
 time_t = u32
 long = i64
 mode_t = u16
-
-
-class Record(Format):
-    """A fixed-size record nested inside another record: ``Annotated[timespec, Record(timespec)]``."""
-
-    def __init__(self, record: type[BinaryStruct]) -> None:
-        super().__init__(f"{record.SIZE}s")
-        self.record = record
-
-    def decode(self, value: Any) -> Any:
-        return self.record.parse(value)
-
-    def encode(self, value: Any) -> bytes:
-        return value.build()
-
-
-def parse_array(record: type[RecordT], data: bytes) -> list[RecordT]:
-    """Parse the back-to-back records that fill `data`."""
-    return [record.parse(data[offset : offset + record.SIZE]) for offset in range(0, len(data), record.SIZE)]
 
 
 @dataclass

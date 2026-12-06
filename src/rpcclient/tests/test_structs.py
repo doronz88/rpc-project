@@ -19,7 +19,6 @@ from rpcclient.clients.darwin.structs import (
     parse_socket_fdinfo,
     pbi_flags_t,
     proc_bsdinfo,
-    proc_fdinfo,
     so_family_t,
     so_kind_t,
     socket_fdinfo,
@@ -33,7 +32,7 @@ from rpcclient.clients.darwin.structs import (
 from rpcclient.clients.linux import structs as linux_structs
 from rpcclient.core.structs import generic
 from rpcclient.core.structs.consts import AF_INET, AF_INET6, AF_UNIX
-from rpcclient.core.structs.generic import parse_array, sockaddr, sockaddr_in, sockaddr_in6, sockaddr_un, st_flags_t
+from rpcclient.core.structs.generic import sockaddr, sockaddr_in, sockaddr_in6, sockaddr_un, st_flags_t
 
 
 # sizeof() of each struct, as clang reports it for the macOS SDK headers (arm64 and x86_64 agree)
@@ -162,15 +161,6 @@ def test_proc_bsdinfo_strings_and_flags() -> None:
     assert pbi_flags_t.PROC_FLAG_SYSTEM not in parsed.pbi_flags
     assert parsed.pbi_comm == "comm"
     assert parsed.pbi_name == "name�"
-
-
-def test_parse_array() -> None:
-    data = struct.pack("<iIiI", 3, 1, 4, 2)
-    assert parse_array(proc_fdinfo, data) == [
-        proc_fdinfo(proc_fd=3, proc_fdtype=1),
-        proc_fdinfo(proc_fd=4, proc_fdtype=2),
-    ]
-    assert parse_array(proc_fdinfo, b"") == []
 
 
 def test_arm_thread_state_round_trip() -> None:

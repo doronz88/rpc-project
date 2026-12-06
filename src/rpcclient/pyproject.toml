@@ -36,7 +36,7 @@ classifiers = [
 ]
 dynamic = ["version"]
 dependencies = [
-    "bytestruct>=0.2.0",
+    "bytestruct>=0.3.0",
     "click",
     "coloredlogs",
     "IPython",
