@@ -1,9 +1,10 @@
 from pathlib import PurePath
 from typing import TYPE_CHECKING, Generic
 
+from bytestruct import Array
+
 from rpcclient.clients.darwin._types import DarwinSymbolT_co
 from rpcclient.clients.darwin.structs import stat64, statfs64
-from rpcclient.core.structs.generic import parse_array
 from rpcclient.core.subsystems.fs import Fs
 from rpcclient.exceptions import BadReturnValueError
 
@@ -119,7 +120,7 @@ class DarwinFs(Fs["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
             count = (await self._client.symbols.getfsstat64(buf, size, MNT_NOWAIT)).c_int32
             if count < 0:
                 await self._client.raise_errno_exception("getfsstat failed")
-            return parse_array(statfs64, await buf.peek(count * statfs64.SIZE))
+            return Array(statfs64, count).parse(await buf.peek(count * statfs64.SIZE))
 
     async def clonefile(self, src: str | PurePath, dst: str | PurePath, flags: int = 0) -> None:
         """Create `dst` as a copy-on-write clone of `src` (same APFS volume only)."""
