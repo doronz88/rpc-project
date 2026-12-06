@@ -2437,6 +2437,23 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         """Wait for the remote process to change state and return status."""
         return await self._client.processes.waitpid(self._pid, flags)
 
+    async def suspend(self) -> None:
+        """Suspend the remote process (undo with `resume()`)."""
+        if await self._client.symbols.pid_suspend(self._pid):
+            await self._client.raise_errno_exception(f"pid_suspend({self._pid}) failed")
+
+    async def resume(self) -> None:
+        """Resume a process suspended by `suspend()`."""
+        if await self._client.symbols.pid_resume(self._pid):
+            await self._client.raise_errno_exception(f"pid_resume({self._pid}) failed")
+
+    async def vm_protect(self, address: int, size: int, protection: int, set_maximum: bool = False) -> None:
+        """Set the protection (VM_PROT_* bits) of a memory range in the remote process."""
+        if await self._client.symbols.mach_vm_protect(
+            await type(self).task(self), address, size, set_maximum, protection
+        ):
+            raise BadReturnValueError("mach_vm_protect() failed")
+
     async def peek(self, address: int, size: int) -> bytes:
         """peek at memory address"""
         async with self._client.safe_malloc(size) as buf, self._client.safe_malloc(8) as p_size:
@@ -2817,6 +2834,98 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             identity = (await buf.peek(size))[8:].split(b"\x00", 1)[0]
         return identity.decode() if identity else None
 
+    async def entitlements(self) -> dict:
+        """Return the entitlements the kernel holds for the running process ({} if it has none)."""
+        size = _CS_BLOB_HEADER_SIZE
+        while True:
+            async with self._client.safe_calloc(size) as buf:
+                if await self._client.symbols.csops(self.pid, CS_OPS_ENTITLEMENTS_BLOB, buf, size) == 0:
+                    blob = await buf.peek(size)
+                    break
+                if await self._client.get_errno() != errno.ERANGE:
+                    await self._client.raise_errno_exception(f"csops(CS_OPS_ENTITLEMENTS_BLOB) failed for {self.pid}")
+                # on ERANGE the kernel fills just the header, carrying the size it needs
+                size = struct.unpack(">I", await buf.peek(4, offset=4))[0]
+        length = struct.unpack(">I", blob[4:_CS_BLOB_HEADER_SIZE])[0]
+        return (
+            plistlib.loads(blob[_CS_BLOB_HEADER_SIZE:length].rstrip(b"\x00")) if length > _CS_BLOB_HEADER_SIZE else {}
+        )
+
+    async def is_sandbox_enforced(self) -> bool:
+        """Return whether the kernel enforces any sandbox profile on the process.
+
+        This is true for a process under a system profile too, not only for a containerized one.
+        """
+        ret = (await self._client.symbols.sandbox_check(self.pid, 0, SANDBOX_FILTER_NONE)).c_int32
+        if ret < 0:
+            await self._client.raise_errno_exception(f"sandbox_check({self.pid}) failed")
+        return ret != 0
+
+    async def sandbox_check(
+        self, operation: str, filter_type: int = SANDBOX_FILTER_NONE, argument: str | None = None
+    ) -> bool:
+        """Return whether the process's sandbox allows `operation` (e.g. "file-read-data", "mach-lookup").
+
+        `filter_type` is one of SANDBOX_FILTER_* and `argument` its value (a path, a mach service name).
+        """
+        args = [self.pid, operation, filter_type | SANDBOX_CHECK_NO_REPORT]
+        if argument is not None:
+            args.append(argument)
+        ret = (await self._client.symbols.sandbox_check(*args, va_list_index=3)).c_int32
+        if ret < 0:
+            await self._client.raise_errno_exception(f"sandbox_check({self.pid}, {operation!r}) failed")
+        return ret == 0
+
+    async def rusage(self) -> Container:
+        """Return the process resource usage (cpu time, footprint, disk io, wakeups) as rusage_info_v4."""
+        async with self._client.safe_malloc(rusage_info_v4.sizeof()) as buf:
+            if await self._client.symbols.proc_pid_rusage(self.pid, RUSAGE_INFO_V4, buf):
+                await self._client.raise_errno_exception(f"proc_pid_rusage({self.pid}) failed")
+            return await buf.parse(rusage_info_v4)
+
+    async def jetsam_info(self) -> Container:
+        """Return the process jetsam priority, memory limit (MB) and state."""
+        size = memorystatus_priority_entry_t.sizeof()
+        async with self._client.safe_malloc(size) as buf:
+            if (
+                await self._client.symbols.memorystatus_control(
+                    MEMORYSTATUS_CMD_GET_PRIORITY_LIST, self.pid, 0, buf, size
+                )
+            ).c_int32 <= 0:
+                await self._client.raise_errno_exception(f"memorystatus_control({self.pid}) failed")
+            return await buf.parse(memorystatus_priority_entry_t)
+
+    async def cwd(self) -> str:
+        """Return the process current working directory."""
+        size = proc_vnodepathinfo.sizeof()
+        async with self._client.safe_malloc(size) as buf:
+            if await self._client.symbols.proc_pidinfo(self.pid, PROC_PIDVNODEPATHINFO, 0, buf, size) != size:
+                await self._client.raise_errno_exception(f"proc_pidinfo(PROC_PIDVNODEPATHINFO) failed for {self.pid}")
+            return (await buf.parse(proc_vnodepathinfo)).pvi_cdir.vip_path
+
+    async def children(self) -> list[Self]:
+        """Return the direct children of the process."""
+        n = (await self._client.symbols.proc_listpids(PROC_PPID_ONLY, self.pid, 0, 0)).c_int32
+        async with self._client.safe_malloc(max(n, 1)) as buf:
+            n = (await self._client.symbols.proc_listpids(PROC_PPID_ONLY, self.pid, buf, n)).c_int32
+            if n < 0:
+                await self._client.raise_errno_exception(f"proc_listpids(PROC_PPID_ONLY, {self.pid}) failed")
+            pids = Array(n // pid_t.sizeof(), pid_t).parse(await buf.peek(n)) if n else []
+        return [type(self)(self._client, pid) for pid in pids if pid]
+
+    async def priority(self) -> int:
+        """Return the process scheduling priority (nice value)."""
+        await self._client.set_errno(0)
+        ret = (await self._client.symbols.getpriority(PRIO_PROCESS, self.pid)).c_int32
+        if ret == -1 and await self._client.get_errno():
+            await self._client.raise_errno_exception(f"getpriority({self.pid}) failed")
+        return ret
+
+    async def set_priority(self, priority: int) -> None:
+        """Set the process scheduling priority (nice value)."""
+        if await self._client.symbols.setpriority(PRIO_PROCESS, self.pid, priority):
+            await self._client.raise_errno_exception(f"setpriority({self.pid}, {priority}) failed")
+
     async def ppid(self) -> int:
         """Return the parent process id."""
         return (await self._get_pbsd()).pbi_ppid
@@ -2966,6 +3075,30 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             ):
                 raise BadReturnValueError("vm_allocate() failed")
             return self.get_process_symbol(await out_address.getindex(0))
+
+    async def search(self, pattern: bytes) -> list[ProcessSymbol[DarwinSymbolT_co]]:
+        """Return every address `pattern` appears at in the readable memory of the process."""
+        task = await type(self).task_read(self)
+        self_task = await self._client.symbols.mach_task_self()
+        result = []
+        async with self._client.safe_malloc(8) as p_data, self._client.safe_malloc(8) as p_size:
+            for region in await self.regions():
+                if not region.protection.startswith("r"):
+                    continue
+                # map the region into the server and memmem() it there, instead of pulling it all over
+                if await self._client.symbols.mach_vm_read(task, region.start, region.size, p_data, p_size):
+                    continue
+                data = int(await p_data.getindex(0))
+                try:
+                    offset = 0
+                    while hit := int(
+                        await self._client.symbols.memmem(data + offset, region.size - offset, pattern, len(pattern))
+                    ):
+                        result.append(self.get_process_symbol(region.start + hit - data))
+                        offset = hit - data + 1
+                finally:
+                    await self._client.symbols.vm_deallocate(self_task, data, region.size)
+        return result
 
     async def dump_app(self, output_dir: str | PurePath, chunk_size: int = CHUNK_SIZE) -> None:
         """
@@ -3143,6 +3276,59 @@ Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 async def waitpid(self, flags: int = 0) -> int:
     """Wait for the remote process to change state and return status."""
     return await self._client.processes.waitpid(self._pid, flags)
+```
+
+#### suspend
+
+```
+suspend() -> None
+```
+
+Suspend the remote process (undo with `resume()`).
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+```
+async def suspend(self) -> None:
+    """Suspend the remote process (undo with `resume()`)."""
+    if await self._client.symbols.pid_suspend(self._pid):
+        await self._client.raise_errno_exception(f"pid_suspend({self._pid}) failed")
+```
+
+#### resume
+
+```
+resume() -> None
+```
+
+Resume a process suspended by `suspend()`.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+```
+async def resume(self) -> None:
+    """Resume a process suspended by `suspend()`."""
+    if await self._client.symbols.pid_resume(self._pid):
+        await self._client.raise_errno_exception(f"pid_resume({self._pid}) failed")
+```
+
+#### vm_protect
+
+```
+vm_protect(address: int, size: int, protection: int, set_maximum: bool = False) -> None
+```
+
+Set the protection (VM_PROT\_\* bits) of a memory range in the remote process.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+```
+async def vm_protect(self, address: int, size: int, protection: int, set_maximum: bool = False) -> None:
+    """Set the protection (VM_PROT_* bits) of a memory range in the remote process."""
+    if await self._client.symbols.mach_vm_protect(
+        await type(self).task(self), address, size, set_maximum, protection
+    ):
+        raise BadReturnValueError("mach_vm_protect() failed")
 ```
 
 #### peek
@@ -3830,6 +4016,210 @@ async def bundle_id(self) -> str | None:
     return identity.decode() if identity else None
 ```
 
+#### entitlements
+
+```
+entitlements() -> dict
+```
+
+Return the entitlements the kernel holds for the running process ({} if it has none).
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+```
+async def entitlements(self) -> dict:
+    """Return the entitlements the kernel holds for the running process ({} if it has none)."""
+    size = _CS_BLOB_HEADER_SIZE
+    while True:
+        async with self._client.safe_calloc(size) as buf:
+            if await self._client.symbols.csops(self.pid, CS_OPS_ENTITLEMENTS_BLOB, buf, size) == 0:
+                blob = await buf.peek(size)
+                break
+            if await self._client.get_errno() != errno.ERANGE:
+                await self._client.raise_errno_exception(f"csops(CS_OPS_ENTITLEMENTS_BLOB) failed for {self.pid}")
+            # on ERANGE the kernel fills just the header, carrying the size it needs
+            size = struct.unpack(">I", await buf.peek(4, offset=4))[0]
+    length = struct.unpack(">I", blob[4:_CS_BLOB_HEADER_SIZE])[0]
+    return (
+        plistlib.loads(blob[_CS_BLOB_HEADER_SIZE:length].rstrip(b"\x00")) if length > _CS_BLOB_HEADER_SIZE else {}
+    )
+```
+
+#### is_sandbox_enforced
+
+```
+is_sandbox_enforced() -> bool
+```
+
+Return whether the kernel enforces any sandbox profile on the process.
+
+This is true for a process under a system profile too, not only for a containerized one.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+```
+async def is_sandbox_enforced(self) -> bool:
+    """Return whether the kernel enforces any sandbox profile on the process.
+
+    This is true for a process under a system profile too, not only for a containerized one.
+    """
+    ret = (await self._client.symbols.sandbox_check(self.pid, 0, SANDBOX_FILTER_NONE)).c_int32
+    if ret < 0:
+        await self._client.raise_errno_exception(f"sandbox_check({self.pid}) failed")
+    return ret != 0
+```
+
+#### sandbox_check
+
+```
+sandbox_check(operation: str, filter_type: int = SANDBOX_FILTER_NONE, argument: str | None = None) -> bool
+```
+
+Return whether the process's sandbox allows `operation` (e.g. "file-read-data", "mach-lookup").
+
+`filter_type` is one of SANDBOX_FILTER\_\* and `argument` its value (a path, a mach service name).
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+```
+async def sandbox_check(
+    self, operation: str, filter_type: int = SANDBOX_FILTER_NONE, argument: str | None = None
+) -> bool:
+    """Return whether the process's sandbox allows `operation` (e.g. "file-read-data", "mach-lookup").
+
+    `filter_type` is one of SANDBOX_FILTER_* and `argument` its value (a path, a mach service name).
+    """
+    args = [self.pid, operation, filter_type | SANDBOX_CHECK_NO_REPORT]
+    if argument is not None:
+        args.append(argument)
+    ret = (await self._client.symbols.sandbox_check(*args, va_list_index=3)).c_int32
+    if ret < 0:
+        await self._client.raise_errno_exception(f"sandbox_check({self.pid}, {operation!r}) failed")
+    return ret == 0
+```
+
+#### rusage
+
+```
+rusage() -> Container
+```
+
+Return the process resource usage (cpu time, footprint, disk io, wakeups) as rusage_info_v4.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+```
+async def rusage(self) -> Container:
+    """Return the process resource usage (cpu time, footprint, disk io, wakeups) as rusage_info_v4."""
+    async with self._client.safe_malloc(rusage_info_v4.sizeof()) as buf:
+        if await self._client.symbols.proc_pid_rusage(self.pid, RUSAGE_INFO_V4, buf):
+            await self._client.raise_errno_exception(f"proc_pid_rusage({self.pid}) failed")
+        return await buf.parse(rusage_info_v4)
+```
+
+#### jetsam_info
+
+```
+jetsam_info() -> Container
+```
+
+Return the process jetsam priority, memory limit (MB) and state.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+```
+async def jetsam_info(self) -> Container:
+    """Return the process jetsam priority, memory limit (MB) and state."""
+    size = memorystatus_priority_entry_t.sizeof()
+    async with self._client.safe_malloc(size) as buf:
+        if (
+            await self._client.symbols.memorystatus_control(
+                MEMORYSTATUS_CMD_GET_PRIORITY_LIST, self.pid, 0, buf, size
+            )
+        ).c_int32 <= 0:
+            await self._client.raise_errno_exception(f"memorystatus_control({self.pid}) failed")
+        return await buf.parse(memorystatus_priority_entry_t)
+```
+
+#### cwd
+
+```
+cwd() -> str
+```
+
+Return the process current working directory.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+```
+async def cwd(self) -> str:
+    """Return the process current working directory."""
+    size = proc_vnodepathinfo.sizeof()
+    async with self._client.safe_malloc(size) as buf:
+        if await self._client.symbols.proc_pidinfo(self.pid, PROC_PIDVNODEPATHINFO, 0, buf, size) != size:
+            await self._client.raise_errno_exception(f"proc_pidinfo(PROC_PIDVNODEPATHINFO) failed for {self.pid}")
+        return (await buf.parse(proc_vnodepathinfo)).pvi_cdir.vip_path
+```
+
+#### children
+
+```
+children() -> list[Self]
+```
+
+Return the direct children of the process.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+```
+async def children(self) -> list[Self]:
+    """Return the direct children of the process."""
+    n = (await self._client.symbols.proc_listpids(PROC_PPID_ONLY, self.pid, 0, 0)).c_int32
+    async with self._client.safe_malloc(max(n, 1)) as buf:
+        n = (await self._client.symbols.proc_listpids(PROC_PPID_ONLY, self.pid, buf, n)).c_int32
+        if n < 0:
+            await self._client.raise_errno_exception(f"proc_listpids(PROC_PPID_ONLY, {self.pid}) failed")
+        pids = Array(n // pid_t.sizeof(), pid_t).parse(await buf.peek(n)) if n else []
+    return [type(self)(self._client, pid) for pid in pids if pid]
+```
+
+#### priority
+
+```
+priority() -> int
+```
+
+Return the process scheduling priority (nice value).
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+```
+async def priority(self) -> int:
+    """Return the process scheduling priority (nice value)."""
+    await self._client.set_errno(0)
+    ret = (await self._client.symbols.getpriority(PRIO_PROCESS, self.pid)).c_int32
+    if ret == -1 and await self._client.get_errno():
+        await self._client.raise_errno_exception(f"getpriority({self.pid}) failed")
+    return ret
+```
+
+#### set_priority
+
+```
+set_priority(priority: int) -> None
+```
+
+Set the process scheduling priority (nice value).
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+```
+async def set_priority(self, priority: int) -> None:
+    """Set the process scheduling priority (nice value)."""
+    if await self._client.symbols.setpriority(PRIO_PROCESS, self.pid, priority):
+        await self._client.raise_errno_exception(f"setpriority({self.pid}, {priority}) failed")
+```
+
 #### ppid
 
 ```
@@ -4182,6 +4572,42 @@ async def vm_allocate(self, size: int) -> ProcessSymbol[DarwinSymbolT_co]:
         ):
             raise BadReturnValueError("vm_allocate() failed")
         return self.get_process_symbol(await out_address.getindex(0))
+```
+
+#### search
+
+```
+search(pattern: bytes) -> list[ProcessSymbol[DarwinSymbolT_co]]
+```
+
+Return every address `pattern` appears at in the readable memory of the process.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+```
+async def search(self, pattern: bytes) -> list[ProcessSymbol[DarwinSymbolT_co]]:
+    """Return every address `pattern` appears at in the readable memory of the process."""
+    task = await type(self).task_read(self)
+    self_task = await self._client.symbols.mach_task_self()
+    result = []
+    async with self._client.safe_malloc(8) as p_data, self._client.safe_malloc(8) as p_size:
+        for region in await self.regions():
+            if not region.protection.startswith("r"):
+                continue
+            # map the region into the server and memmem() it there, instead of pulling it all over
+            if await self._client.symbols.mach_vm_read(task, region.start, region.size, p_data, p_size):
+                continue
+            data = int(await p_data.getindex(0))
+            try:
+                offset = 0
+                while hit := int(
+                    await self._client.symbols.memmem(data + offset, region.size - offset, pattern, len(pattern))
+                ):
+                    result.append(self.get_process_symbol(region.start + hit - data))
+                    offset = hit - data + 1
+            finally:
+                await self._client.symbols.vm_deallocate(self_task, data, region.size)
+    return result
 ```
 
 #### dump_app
