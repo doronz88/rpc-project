@@ -1,7 +1,7 @@
 from pathlib import PurePath
 from typing import TYPE_CHECKING, Generic
 
-from construct import Container
+from construct import Array, Container
 
 from rpcclient.clients.darwin._types import DarwinSymbolT_co
 from rpcclient.clients.darwin.structs import stat64, statfs64
@@ -15,10 +15,16 @@ if TYPE_CHECKING:
 
 
 kSecCSRequirementInformation = 1 << 2  # the flag that makes the signing information carry entitlements
+MNT_NOWAIT = 2
+F_GETPROTECTIONCLASS = 63
+F_SETPROTECTIONCLASS = 64
+COPYFILE_ALL = 0xF  # COPYFILE_METADATA | COPYFILE_DATA
+COPYFILE_RECURSIVE = 1 << 15
+COPYFILE_CLONE = 1 << 24  # clone when the filesystem can, copy otherwise
 
 
-async def do_stat(client: "DarwinClient[DarwinSymbol]", stat_name: str, filename: str | PurePath) -> Container:
-    """Return a stat64 struct for a remote path."""
+async def do_stat(client: "DarwinClient[DarwinSymbol]", stat_name: str, filename: "str | PurePath | int") -> Container:
+    """Return a stat64 struct for a remote path (or a file descriptor, for fstat64)."""
     async with client.safe_malloc(stat64.sizeof()) as buf:
         err = await client.symbols[stat_name].call(filename, buf)
         if err != 0:
@@ -34,6 +40,10 @@ class DarwinFs(Fs["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
     async def lstat(self, path: str | PurePath) -> Container:
         """Return lstat64 info for a remote path (does not follow symlinks)."""
         return await do_stat(self._client, "lstat64", path)
+
+    async def fstat(self, fd: int) -> Container:
+        """Return stat64 info for a remote file descriptor."""
+        return await do_stat(self._client, "fstat64", fd)
 
     async def setxattr(self, path: str | PurePath, name: str, value: bytes) -> None:
         """set an extended attribute value"""
@@ -101,6 +111,36 @@ class DarwinFs(Fs["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
                 for ref in (url, await out.getindex(0), await out.getindex(1)):
                     if ref:
                         await symbols.CFRelease(ref)
+
+    async def mounts(self) -> list[Container]:
+        """Return the statfs of every mounted filesystem."""
+        count = (await self._client.symbols.getfsstat64(0, 0, MNT_NOWAIT)).c_int32 + 8  # slack for new mounts
+        size = count * statfs64.sizeof()
+        async with self._client.safe_malloc(size) as buf:
+            count = (await self._client.symbols.getfsstat64(buf, size, MNT_NOWAIT)).c_int32
+            if count < 0:
+                await self._client.raise_errno_exception("getfsstat failed")
+            return list(Array(count, statfs64).parse(await buf.peek(count * statfs64.sizeof())))
+
+    async def clonefile(self, src: str | PurePath, dst: str | PurePath, flags: int = 0) -> None:
+        """Create `dst` as a copy-on-write clone of `src` (same APFS volume only)."""
+        if (await self._client.symbols.clonefile(src, dst, flags)).c_int32 != 0:
+            await self._client.raise_errno_exception(f"clonefile failed: {src} -> {dst}")
+
+    async def copyfile(self, src: str | PurePath, dst: str | PurePath, flags: int = COPYFILE_ALL) -> None:
+        """Copy `src` to `dst` on the remote, with its metadata. See COPYFILE_* for `flags`."""
+        if (await self._client.symbols.copyfile(src, dst, 0, flags)).c_int32 != 0:
+            await self._client.raise_errno_exception(f"copyfile failed: {src} -> {dst}")
+
+    async def get_protection_class(self, path: str | PurePath) -> int:
+        """Return the data protection class of a file (1 is class A, 2 is B, ...)."""
+        async with await self.open(path, "r") as f:
+            return await f.fcntl(F_GETPROTECTIONCLASS)
+
+    async def set_protection_class(self, path: str | PurePath, protection_class: int) -> None:
+        """Set the data protection class of a file."""
+        async with await self.open(path, "r") as f:
+            await f.fcntl(F_SETPROTECTIONCLASS, protection_class)
 
     async def chflags(self, path: str | PurePath, flags: int = 0) -> None:
         """Set BSD file flags on a remote path."""

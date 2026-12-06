@@ -6,6 +6,7 @@ import os
 import posixpath
 import random
 import stat
+import struct
 import sys
 import tempfile
 from collections.abc import AsyncGenerator, Callable, Collection
@@ -230,6 +231,22 @@ class File(Allocated[ClientT_co]):
         if err < 0:
             await self._client.raise_errno_exception(f"flock() failed for fd: {self.fd}")
 
+    async def stat(self) -> Any:
+        """Return stat info for the open file."""
+        return await self._client.fs.fstat(self.fd)
+
+    async def truncate(self, length: int = 0) -> None:
+        """Truncate or extend the open file to `length` bytes."""
+        if (await self._client.symbols.ftruncate(self.fd, length)).c_int32 < 0:
+            await self._client.raise_errno_exception(f"ftruncate() failed for fd: {self.fd}")
+
+    async def fcntl(self, cmd: int, arg: "int | Symbol" = 0) -> int:
+        """call fcntl() at remote and return its result"""
+        err = (await self._client.symbols.fcntl(self.fd, cmd, arg, va_list_index=2)).c_int32
+        if err < 0:
+            await self._client.raise_errno_exception(f"fcntl({cmd}) failed for fd: {self.fd}")
+        return err
+
     async def dup(self) -> int:
         err = (await self._client.symbols.dup(self.fd)).c_int64
         if err < 0:
@@ -284,6 +301,12 @@ class RemotePath(PurePosixPath, ClientBound[ClientT_co]):
     async def is_dir(self) -> bool:
         return bool((await self.stat()).st_mode & S_IFDIR)
 
+    async def is_file(self) -> bool:
+        return await self._client.fs.is_file(self._path)
+
+    async def is_symlink(self) -> bool:
+        return await self._client.fs.is_symlink(self._path)
+
     async def lstat(self) -> Any:
         return await self._client.fs.lstat(self._path)
 
@@ -291,8 +314,11 @@ class RemotePath(PurePosixPath, ClientBound[ClientT_co]):
         await self._client.fs.mkdir(self._path, mode, parents=parents, exist_ok=exist_ok)
 
     async def read_bytes(self) -> bytes:
-        async with await self._open("r") as f:
+        async with await self.open("r") as f:
             return await f.read()
+
+    async def read_text(self, encoding: str = "utf-8") -> str:
+        return (await self.read_bytes()).decode(encoding)
 
     async def stat(self) -> Any:
         return await self._client.fs.stat(self._path)
@@ -301,11 +327,24 @@ class RemotePath(PurePosixPath, ClientBound[ClientT_co]):
         await self._client.fs.symlink(target, self._path)
 
     async def write_bytes(self, data: Buffer) -> int:
-        async with await self._open("w") as f:
+        async with await self.open("w") as f:
             return await f.write(bytes(data))
 
-    async def _open(self, mode: str, access: int = 0o777) -> File[ClientT_co]:
+    async def write_text(self, data: str, encoding: str = "utf-8") -> int:
+        return await self.write_bytes(data.encode(encoding))
+
+    async def open(self, mode: str = "r", access: int = 0o777) -> File[ClientT_co]:
         return await self._client.fs.open(self._path, mode, access)
+
+    async def rename(self, target: str | PurePath) -> Self:
+        await self._client.fs.rename(self._path, target)
+        return self.with_segments(target)
+
+    async def unlink(self) -> None:
+        await self._client.fs.remove(self._path)
+
+    async def rmdir(self) -> None:
+        await self._client.fs.remove(self._path)
 
     async def iterdir(self) -> AsyncGenerator[Self]:
         for entry in await self._client.fs.listdir(self._path):
@@ -666,6 +705,44 @@ class Fs(ClientBound[ClientT_co], abc.ABC):
     @abc.abstractmethod
     async def lstat(self, path: str | PurePath) -> Any:
         """Return lstat info for a remote path (platform-specific implementation)."""
+
+    @abc.abstractmethod
+    async def fstat(self, fd: int) -> Any:
+        """Return stat info for a remote file descriptor (platform-specific implementation)."""
+
+    async def truncate(self, path: str | PurePath, length: int = 0) -> None:
+        """Truncate or extend a remote file to `length` bytes."""
+        if (await self._client.symbols.truncate(path, length)).c_int32 < 0:
+            await self._client.raise_errno_exception(f"failed to truncate: {path}")
+
+    async def utime(self, path: str | PurePath, atime: float, mtime: float) -> None:
+        """Set the access and modification times (seconds since the epoch) of a remote path."""
+        # struct timeval[2]: a 64-bit tv_sec, then tv_usec padded to 64 bits
+        times = struct.pack("<qqqq", int(atime), int(atime % 1 * 10**6), int(mtime), int(mtime % 1 * 10**6))
+        if (await self._client.symbols.utimes(path, times)).c_int32 < 0:
+            await self._client.raise_errno_exception(f"failed to utimes: {path}")
+
+    async def mkfifo(self, path: str | PurePath, mode: int = 0o666) -> None:
+        """Create a named pipe on the remote filesystem."""
+        if (await self._client.symbols.mkfifo(path, mode)).c_int32 < 0:
+            await self._client.raise_errno_exception(f"failed to mkfifo: {path}")
+
+    async def du(self, path: str | PurePath) -> int:
+        """Return the disk space allocated to a remote path and everything under it, in bytes."""
+        # shortcut: a file hard-linked more than once under path is counted once per link
+        st = await self.lstat(path)
+        total = st.st_blocks * 512
+        if (st.st_mode & S_IFMT) == S_IFDIR:
+            total += await self._du_children(path)
+        return total
+
+    async def _du_children(self, path: str | PurePath) -> int:
+        total = 0
+        for entry in await self.scandir(path):
+            total += (await entry.stat(follow_symlinks=False)).st_blocks * 512
+            if await entry.is_dir(follow_symlinks=False):
+                total += await self._du_children(entry.path)
+        return total
 
     async def accessible(self, path: str | PurePath, mode: int = R_OK) -> bool:
         """check if a given path can be accessed."""
