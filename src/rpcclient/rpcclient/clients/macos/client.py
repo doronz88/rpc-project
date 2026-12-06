@@ -17,7 +17,14 @@ class MacosClient(DarwinClient[DarwinSymbolT_co]):
         return AppleScript(self)
 
     async def roots(self) -> list[str]:
-        """get a list of all accessible darwin roots when used for lookup of files/preferences/..."""
+        """get a list of all accessible darwin roots when used for lookup of files/preferences/...
+
+        These are the system roots and every directory of `/Users` the server can access.
+
+        ```python
+        p.roots()  # ['/', '/var/root', ...] and then the home directories, such as '/Users/Shared'
+        ```
+        """
 
         result = await super().roots()
         for username in await self.fs.scandir("/Users"):

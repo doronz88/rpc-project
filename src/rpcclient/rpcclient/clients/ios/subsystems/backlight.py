@@ -25,7 +25,13 @@ class Backlight(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymbol
         return await BrightnessSystemClient.objc_call("new")
 
     async def get_brightness(self) -> float:
-        """Return the display brightness in the range 0.0-1.0."""
+        """Return the display brightness in the range 0.0-1.0.
+
+        ```python
+        p.load_framework("CoreBrightness")  # the subsystem does not load it
+        p.backlight.get_brightness()
+        ```
+        """
         return (
             await (
                 await (await self._get_brightness()).objc_call(
@@ -35,7 +41,13 @@ class Backlight(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymbol
         )["Brightness"]
 
     async def set_brightness(self, value: float) -> None:
-        """Set the display brightness in the range 0.0-1.0."""
+        """Set the display brightness in the range 0.0-1.0.
+
+        ```python
+        p.load_framework("CoreBrightness")  # the subsystem does not load it
+        p.backlight.set_brightness(0.5)
+        ```
+        """
         if not await (await self._get_brightness()).objc_call(
             "setProperty:forKey:", await self._client.cf(value), await self._client.cf("DisplayBrightness")
         ):

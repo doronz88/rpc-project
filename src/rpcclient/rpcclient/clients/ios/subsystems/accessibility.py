@@ -129,6 +129,14 @@ class AXElement(AbstractSymbol, ClientBound["IosClient[DarwinSymbolT_co]"], Gene
     Wrapper around the device AXElement Objective-C object.
 
     Built from reversed XADInspectorManager methods.
+
+    Iterating an element walks the hierarchy from its first element, using `next`:
+
+    ```python
+    app = p.accessibility.primary_app()
+    async for element in app:
+        print(await element.label())
+    ```
     """
 
     def __init__(self, value: int, client: "IosClient[DarwinSymbolT_co]") -> None:
@@ -139,9 +147,16 @@ class AXElement(AbstractSymbol, ClientBound["IosClient[DarwinSymbolT_co]"], Gene
         return self._client.symbol(value)
 
     async def peek(self, count: int, offset: int = 0) -> bytes:
+        """Read `count` bytes of the underlying Objective-C object, starting at `offset`.
+
+        ```python
+        p.accessibility.primary_app().peek(8)  # the first 8 bytes of the object (its isa)
+        ```
+        """
         return await self._sym.peek(count, offset)
 
     async def poke(self, buf: bytes, offset: int = 0) -> Any:
+        """Write `buf` over the memory of the underlying Objective-C object, starting at `offset`."""
         return await self._sym.poke(buf, offset)
 
     async def peek_str(self, encoding="utf-8") -> str:
@@ -157,16 +172,27 @@ class AXElement(AbstractSymbol, ClientBound["IosClient[DarwinSymbolT_co]"], Gene
         return self._client._endianness
 
     async def get_dl_info(self) -> Dl_info:
+        """Return the Dl_info of the image containing this address (fails for a heap object)."""
         return await self._sym.get_dl_info()
 
     async def objc_call(
         self, selector: str, *params: RemoteCallArg, va_list_index: int | None = None
     ) -> DarwinSymbolT_co:
-        """call an objc method on a given object and return a symbol"""
+        """call an objc method on a given object and return a symbol
+
+        ```python
+        p.accessibility.primary_app().objc_call("description").py()  # 'AXElement<0x...>. uiElement:<AXUIElement: ...>'
+        ```
+        """
         return await self._sym.objc_call(selector, *params, va_list_index=va_list_index)
 
     async def first_element(self) -> Self:
-        """Return the first element in the accessibility hierarchy."""
+        """Return the first element in the accessibility hierarchy.
+
+        ```python
+        p.accessibility.primary_app().first_element().label()
+        ```
+        """
         result = await self._element_for_attribute(3000)
         if not result:
             raise FirstElementNotFoundError("failed to get first element in hierarchy")
@@ -177,7 +203,12 @@ class AXElement(AbstractSymbol, ClientBound["IosClient[DarwinSymbolT_co]"], Gene
         return result
 
     async def last_element(self) -> Self:
-        """Return the last element in the accessibility hierarchy."""
+        """Return the last element in the accessibility hierarchy.
+
+        ```python
+        p.accessibility.primary_app().last_element().label()
+        ```
+        """
         result = await self._element_for_attribute(3016)
         if not result:
             raise LastElementNotFoundError("failed to get last element in hierarchy")
@@ -189,52 +220,114 @@ class AXElement(AbstractSymbol, ClientBound["IosClient[DarwinSymbolT_co]"], Gene
         return result
 
     async def identifier(self) -> str:
-        """Return the element identifier."""
+        """Return the element identifier.
+
+        ```python
+        p.accessibility.primary_app().first_element().identifier()
+        ```
+        """
         return await (await self.objc_call("identifier")).py(str)
 
     async def url(self) -> str:
-        """Return the element URL."""
+        """Return the element URL.
+
+        ```python
+        p.accessibility.primary_app().first_element().url()
+        ```
+        """
         return await (await self.objc_call("url")).py(str)
 
     async def path(self) -> DarwinSymbolT_co:
-        """Return the element path object."""
+        """Return the element path object.
+
+        ```python
+        p.accessibility.primary_app().first_element().path()
+        ```
+        """
         return await self.objc_call("path")
 
     async def frame(self) -> CGRect:
-        """Return the element frame as a CGRect."""
+        """Return the element frame as a CGRect.
+
+        ```python
+        frame = p.accessibility.primary_app().first_element().frame()
+        frame.origin.x, frame.origin.y, frame.size.width, frame.size.height
+        ```
+        """
         result = await self._sym.objc_call_raw("frame")
         return CGRect(origin=CGPoint(x=result.d0, y=result.d1), size=CGSize(width=result.d2, height=result.d3))
 
     async def label(self) -> str | None:
-        """Return the visible label text."""
+        """Return the visible label text.
+
+        ```python
+        for element in p.accessibility.primary_app().elements():
+            print(element.label())
+        ```
+        """
         return await (await self.objc_call("label")).py(str)
 
     async def value(self) -> str:
-        """Return the element value."""
+        """Return the element value.
+
+        ```python
+        p.accessibility.primary_app().first_element().value()
+        ```
+        """
         return await (await self.objc_call("value")).py(str)
 
     async def bundle_identifier(self) -> str:
-        """Return the owning app bundle identifier."""
+        """Return the owning app bundle identifier.
+
+        ```python
+        p.accessibility.primary_app().bundle_identifier()
+        ```
+        """
         return await (await self.objc_call("bundleId")).py(str)
 
     async def pid(self) -> int:
-        """Return the owning process ID."""
+        """Return the owning process ID.
+
+        ```python
+        p.accessibility.primary_app().pid()
+        ```
+        """
         return (await self.objc_call("pid")).c_uint16
 
     async def process_name(self) -> str:
-        """Return the owning process name."""
+        """Return the owning process name.
+
+        ```python
+        p.accessibility.primary_app().process_name()
+        ```
+        """
         return await (await self.objc_call("processName")).py(str)
 
     async def screen_locked(self) -> bool:
-        """Return True if the screen is locked."""
+        """Return True if the screen is locked.
+
+        ```python
+        p.accessibility.primary_app().screen_locked()
+        ```
+        """
         return await self.objc_call("isScreenLocked") == 1
 
     async def is_accessibility_opaque_element_provider(self) -> bool:
-        """Return True if the element provides its own accessibility hierarchy."""
+        """Return True if the element provides its own accessibility hierarchy.
+
+        ```python
+        p.accessibility.primary_app().first_element().is_accessibility_opaque_element_provider()
+        ```
+        """
         return await self.objc_call("isAccessibilityOpaqueElementProvider") != 0
 
     async def parent(self) -> Self | None:
-        """Return the parent element if available."""
+        """Return the parent element if available.
+
+        ```python
+        p.accessibility.primary_app().first_element().parent()
+        ```
+        """
         tmp = await self._element_for_attribute(2066)
         if tmp:
             return tmp
@@ -246,15 +339,30 @@ class AXElement(AbstractSymbol, ClientBound["IosClient[DarwinSymbolT_co]"], Gene
         return None
 
     async def ui_element(self) -> DarwinSymbolT_co:
-        """Return the underlying AXUIElement."""
+        """Return the underlying AXUIElement.
+
+        ```python
+        p.accessibility.primary_app().ui_element()  # a DarwinSymbol pointing at the AXUIElement
+        ```
+        """
         return await self.objc_call("uiElement")
 
     async def traits(self) -> AXTraits:
-        """Return the element traits as AXTraits."""
+        """Return the element traits as AXTraits.
+
+        ```python
+        AXTraits.kAXButtonTrait in p.accessibility.primary_app().first_element().traits()
+        ```
+        """
         return AXTraits((await self.objc_call("traits")).c_uint64)
 
     async def elements(self) -> list[Self]:
-        """Return the list of currently displayed elements."""
+        """Return the list of currently displayed elements.
+
+        ```python
+        [element.label() for element in p.accessibility.primary_app().elements()]
+        ```
+        """
         result = []
         elements = await self.objc_call("explorerElements")
         for i in range(await elements.objc_call("count")):
@@ -262,28 +370,63 @@ class AXElement(AbstractSymbol, ClientBound["IosClient[DarwinSymbolT_co]"], Gene
         return result
 
     async def insert_text(self, text: str) -> None:
-        """Insert text into the focused editable element."""
+        """Insert text into the focused editable element.
+
+        ```python
+        element = p.accessibility.wait_for_element_by_label("Search")
+        element.press()
+        element.insert_text("hello")
+        ```
+        """
         await self.objc_call("insertText:", await self._client.cf(text))
 
     async def delete_text(self) -> None:
-        """Delete a character from the focused editable element."""
+        """Delete a character from the focused editable element.
+
+        ```python
+        element = p.accessibility.wait_for_element_by_label("Search")
+        element.press()
+        element.delete_text()
+        ```
+        """
         await self.objc_call("deleteText")
 
     async def highlight(self) -> None:
-        """Draw a frame around the element, replacing any existing frame."""
+        """Draw a frame around the element, replacing any existing frame.
+
+        ```python
+        p.accessibility.primary_app().first_element().highlight()
+        p.accessibility.hide_frame()
+        ```
+        """
         frame = await type(self).frame(self)
         await self._client.accessibility.draw_frame(frame.origin.x, frame.origin.y, frame.size.width, frame.size.height)
 
     async def scroll_to_visible(self) -> None:
-        """Scroll until the element becomes fully visible."""
+        """Scroll until the element becomes fully visible.
+
+        ```python
+        p.accessibility.primary_app().last_element().scroll_to_visible()
+        ```
+        """
         await self.objc_call("scrollToVisible")
 
     async def press(self) -> None:
-        """Activate/press the element."""
+        """Activate/press the element.
+
+        ```python
+        p.accessibility.wait_for_element_by_label("General").press()
+        ```
+        """
         await self.objc_call("press")
 
     async def long_press(self) -> None:
-        """Long-press the element."""
+        """Long-press the element.
+
+        ```python
+        p.accessibility.wait_for_element_by_label("Settings").long_press()
+        ```
+        """
         await self.objc_call("longPress")
 
     async def _iter(self) -> "AsyncGenerator[AXElement[DarwinSymbolT_co]]":
@@ -361,6 +504,12 @@ class AXElement(AbstractSymbol, ClientBound["IosClient[DarwinSymbolT_co]"], Gene
 
         This method was created by reversing [XADInspectorManager _nextElementNavigationInDirection:forElement:]
         so we don't really know much about the used consts.
+
+        ```python
+        element = p.accessibility.primary_app().first_element()
+        element.next().label()
+        element.next(AXDirection.Previous, cyclic=True)  # wraps around to the last element
+        ```
         """
         next_opaque = await self._next_opaque(direction)
 
@@ -406,6 +555,10 @@ class AXElement(AbstractSymbol, ClientBound["IosClient[DarwinSymbolT_co]"], Gene
         Compare a label against this element's label.
 
         Optionally, scroll to the element and draw a highlight frame.
+
+        ```python
+        p.accessibility.primary_app().first_element().compare_label("General", auto_scroll=False, draw_frame=False)
+        ```
         """
         if auto_scroll:
             await self.scroll_to_visible()
@@ -448,32 +601,69 @@ class Accessibility(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSy
         return self.axelement(primary_app)
 
     async def primary_app(self) -> AXElement[DarwinSymbolT_co]:
-        """Return the primary app AXElement."""
+        """Return the primary app AXElement.
+
+        Raises RpcAccessibilityTurnedOffError unless accessibility is enabled (see `set_enabled`).
+
+        ```python
+        p.accessibility.set_enabled(True)
+        app = p.accessibility.primary_app()
+        app.bundle_identifier()
+        ```
+        """
         return await self._get_primary_app()
 
     async def get_enabled(self) -> bool:
-        """Return True if accessibility automation is enabled."""
+        """Return True if accessibility automation is enabled.
+
+        ```python
+        p.accessibility.get_enabled()
+        ```
+        """
         return bool(
             await self._client.symbols._AXSApplicationAccessibilityEnabled()
             or await self._client.symbols._AXSAutomationEnabled()
         )
 
     async def set_enabled(self, value: bool) -> None:
-        """Enable or disable accessibility automation."""
+        """Enable or disable accessibility automation.
+
+        ```python
+        p.accessibility.set_enabled(True)
+        ```
+        """
         await self._client.symbols._AXSSetAutomationEnabled(int(value))
 
     async def hide_frame(self) -> None:
-        """Hide the accessibility highlight frame."""
+        """Hide the accessibility highlight frame.
+
+        ```python
+        p.accessibility.hide_frame()
+        ```
+        """
         await self.draw_frame(0, 0, 0, 0)
 
     async def set_frame_style(self, value: int) -> None:
-        """Set the highlight frame style."""
+        """Set the highlight frame style.
+
+        `value` is one of FrameStyle.
+
+        ```python
+        p.accessibility.set_frame_style(FrameStyle.Green)
+        ```
+        """
         await (await self._get_ui_client()).objc_call(
             "sendSynchronousMessage:withIdentifier:error:", await self._client.cf({"frameStyle": value}), 2, 0
         )
 
     async def draw_frame(self, x: float, y: float, width: float, height: float) -> None:
-        """Draw a highlight frame at the given coordinates."""
+        """Draw a highlight frame at the given coordinates.
+
+        ```python
+        p.accessibility.draw_frame(0, 0, 200, 100)
+        p.accessibility.hide_frame()
+        ```
+        """
         rect = {"frame": f" {{{{{x},{y}}}, {{{width},{height}}}}}"}
         await (await self._get_ui_client()).objc_call(
             "sendSynchronousMessage:withIdentifier:error:", await self._client.cf(rect), 1, 0
@@ -488,7 +678,14 @@ class Accessibility(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSy
         direction: AXDirection = AXDirection.Next,
         displayed_only: bool = False,
     ) -> AXElement:
-        """Wait for an element with the given label to appear."""
+        """Wait for an element with the given label to appear.
+
+        Raises ElementNotFoundError when no such element shows up within `timeout` seconds.
+
+        ```python
+        p.accessibility.wait_for_element_by_label("General", timeout=10).press()
+        ```
+        """
         start = time.time()
         while time.time() - start < timeout:
             try:
@@ -559,6 +756,10 @@ class Accessibility(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSy
         """
         Press a sequence of labels in order.
 
+        ```python
+        p.accessibility.press_elements_by_labels(["General", "About"])
+        ```
+
         :param labels: Label list to press.
         :param auto_scroll: Scroll to each chosen element.
         :param draw_frame: Draw a frame over the current element.
@@ -582,5 +783,10 @@ class Accessibility(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSy
                 await self.hide_frame()
 
     def axelement(self, symbol: int) -> AXElement:
-        """Wrap a DarwinSymbol as an AXElement."""
+        """Wrap a DarwinSymbol as an AXElement.
+
+        ```python
+        p.accessibility.axelement(p.symbols.objc_getClass("AXElement").objc_call("systemWideElement"))
+        ```
+        """
         return AXElement(symbol, self._client)

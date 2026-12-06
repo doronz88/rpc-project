@@ -58,6 +58,10 @@ class Biome(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT
 
         Any entries prefixed with `_DKEvent` are ignored.
 
+        ```python
+        p.biome.get_streams()  # e.g. {'App.InFocus', 'Device.Display.Backlight', ...}
+        ```
+
         :return: Stream identifiers discovered under the configured paths.
         """
         return {
@@ -74,6 +78,10 @@ class Biome(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT
 
         Any entries prefixed with `_DKEvent` are ignored.
 
+        ```python
+        p.biome.streams()  # e.g. {'App.InFocus', 'Device.Display.Backlight', ...}
+        ```
+
         :return: Stream identifiers discovered under the configured paths.
         """
         return await self.get_streams()
@@ -81,6 +89,12 @@ class Biome(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT
     async def resolve_stream_path(self, stream: str) -> RemotePath | None:
         """
         Resolve a stream name to its first accessible `RemotePath`.
+
+        ```python
+        p.biome.resolve_stream_path("App.InFocus")
+        # RemotePath('/private/var/mobile/Library/Biome/streams/restricted/App.InFocus')
+        p.biome.resolve_stream_path("No.Such.Stream")  # None
+        ```
 
         :param str stream: Stream identifier.
         :return: Remote path of the stream, or `None` if not found.
@@ -98,6 +112,11 @@ class Biome(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT
 
         This library should either be deallocated (using `*.deallocate()`),
         or used as a context manager with a `with` statement.
+
+        ```python
+        async with p.biome.create_library() as library:
+            streams = await library.streams()
+        ```
 
         :return: Initialized Biome library.
         :rtype: BiomeLibrary
@@ -198,6 +217,13 @@ class BiomeLibrary(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSy
 
     @property
     def tmp_dir(self) -> "RemoteTemporaryDir[DarwinClient[DarwinSymbolT_co]]":
+        """The temporary directory on the target that streams are copied into. It is removed on deallocation.
+
+        ```python
+        async with p.biome.create_library() as library:
+            print(library.tmp_dir)  # e.g. /tmp/tmpdir_gwv898_k
+        ```
+        """
         if self._tmp_dir is None:
             raise RuntimeError(f"{type(self).__name__} object not yet allocated")
         return self._tmp_dir
@@ -206,6 +232,13 @@ class BiomeLibrary(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSy
 
     @property
     def store_config(self) -> DarwinSymbolT_co:
+        """The `BMStoreConfig` object that points Biome at `tmp_dir`.
+
+        ```python
+        async with p.biome.create_library() as library:
+            print(library.store_config)
+        ```
+        """
         if self._store_config is None:
             raise RuntimeError(f"{type(self).__name__} object not yet allocated")
         return self._store_config
@@ -223,6 +256,11 @@ class BiomeLibrary(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSy
         Scan all configured Biome paths for accessible streams.
 
         Any entries prefixed with `_DKEvent` are ignored.
+
+        ```python
+        async with p.biome.create_library() as library:
+            print(await library.streams())
+        ```
 
         :return: Stream identifiers discovered under the configured paths.
         :rtype: set[str]

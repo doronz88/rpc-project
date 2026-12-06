@@ -35,24 +35,73 @@ class OsLogPreferencesBase(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generi
         self._object: DarwinSymbolT_co = obj
 
     async def name(self) -> str:
+        """Return the name of the subsystem or category.
+
+        ```python
+        subsystem = p.syslog.preferences_manager().get_subsystem("com.apple.CFNetwork")
+        subsystem.name()  # 'com.apple.CFNetwork'
+        ```
+        """
         return await (await self._object.objc_call("name")).py(str)
 
     async def get_persisted_level(self) -> OsLogLevel:
+        """Return the lowest level of the messages that are persisted to disk.
+
+        ```python
+        subsystem = p.syslog.preferences_manager().get_subsystem("com.apple.CFNetwork")
+        subsystem.get_persisted_level()  # an OsLogLevel, e.g. OsLogLevel.UNDEFINED when not set
+        ```
+        """
         return OsLogLevel(await self._object.objc_call("persistedLevel"))
 
     async def set_persisted_level(self, value: OsLogLevel) -> None:
+        """Set the lowest level of the messages that are persisted to disk.
+
+        ```python
+        subsystem = p.syslog.preferences_manager().get_subsystem("com.apple.CFNetwork")
+        subsystem.set_persisted_level(OsLogLevel.DEBUG)
+        ```
+        """
         await self._object.objc_call("setPersistedLevel:", value)
 
     async def default_persisted_level(self) -> OsLogLevel:
+        """Return the persisted level that applies when none is set.
+
+        ```python
+        subsystem = p.syslog.preferences_manager().get_subsystem("com.apple.CFNetwork")
+        subsystem.default_persisted_level()  # an OsLogLevel
+        ```
+        """
         return OsLogLevel(await self._object.objc_call("defaultPersistedLevel"))
 
     async def get_enabled_level(self) -> OsLogLevel:
+        """Return the lowest level of the messages that are logged at all.
+
+        ```python
+        subsystem = p.syslog.preferences_manager().get_subsystem("com.apple.CFNetwork")
+        subsystem.get_enabled_level()  # an OsLogLevel, e.g. OsLogLevel.UNDEFINED when not set
+        ```
+        """
         return OsLogLevel(await self._object.objc_call("enabledLevel"))
 
     async def set_enabled_level(self, value: OsLogLevel) -> None:
+        """Set the lowest level of the messages that are logged at all.
+
+        ```python
+        subsystem = p.syslog.preferences_manager().get_subsystem("com.apple.CFNetwork")
+        subsystem.set_enabled_level(OsLogLevel.DEBUG)
+        ```
+        """
         await self._object.objc_call("setEnabledLevel:", value)
 
     async def default_enabled_level(self) -> OsLogLevel:
+        """Return the enabled level that applies when none is set.
+
+        ```python
+        subsystem = p.syslog.preferences_manager().get_subsystem("com.apple.CFNetwork")
+        subsystem.default_enabled_level()  # an OsLogLevel
+        ```
+        """
         return OsLogLevel(await self._object.objc_call("defaultEnabledLevel"))
 
     async def _verbosity_description(self) -> str:
@@ -64,6 +113,13 @@ class OsLogPreferencesBase(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generi
         )
 
     async def reset(self) -> None:
+        """Reset the enabled and persisted levels to their defaults.
+
+        ```python
+        subsystem = p.syslog.preferences_manager().get_subsystem("com.apple.CFNetwork")
+        subsystem.reset()
+        ```
+        """
         await self._object.objc_call("reset")
 
     def __repr__(self) -> str:
@@ -75,12 +131,27 @@ class OsLogPreferencesCategory(OsLogPreferencesBase[DarwinSymbolT_co]):
     async def create(
         client: "DarwinClient[DarwinSymbolT]", category: str, subsystem: int
     ) -> "OsLogPreferencesCategory[DarwinSymbolT]":
+        """Get the logging preferences of a `category`, given the `OSLogPreferencesSubsystem` object it belongs to.
+        OsLogPreferencesSubsystem.get_category() does this for you.
+
+        ```python
+        subsystem = p.syslog.preferences_manager().get_subsystem("com.apple.CFNetwork")
+        category = subsystem.get_category("HAR")  # calls OsLogPreferencesCategory.create()
+        ```
+        """
         obj = await (
             await (await client.symbols.objc_getClass("OSLogPreferencesCategory")).objc_call("alloc")
         ).objc_call("initWithName:subsystem:", await client.cf(category), subsystem)
         return OsLogPreferencesCategory(client, obj)
 
     async def name(self) -> str:
+        """Return the name of the category.
+
+        ```python
+        subsystem = p.syslog.preferences_manager().get_subsystem("com.apple.CFNetwork")
+        subsystem.get_category("HAR").name()  # 'HAR'
+        ```
+        """
         return await (await self._object.objc_call("name")).py(str)
 
 
@@ -89,40 +160,97 @@ class OsLogPreferencesSubsystem(OsLogPreferencesBase[DarwinSymbolT_co]):
     async def create(
         client: "DarwinClient[DarwinSymbolT]", subsystem: str
     ) -> "OsLogPreferencesSubsystem[DarwinSymbolT]":
+        """Get the logging preferences of the subsystem named `subsystem`.
+
+        ```python
+        from rpcclient.clients.darwin.subsystems.syslog import OsLogPreferencesSubsystem
+        subsystem = OsLogPreferencesSubsystem.create(p, "com.apple.CFNetwork")
+        subsystem.name()  # 'com.apple.CFNetwork'
+        ```
+        """
         obj = await (
             await (await client.symbols.objc_getClass("OSLogPreferencesSubsystem")).objc_call("alloc")
         ).objc_call("initWithName:", await client.cf(subsystem))
         return OsLogPreferencesSubsystem(client, obj)
 
     async def category_strings(self) -> list[str]:
+        """Return the names of the subsystem's categories.
+
+        ```python
+        subsystem = p.syslog.preferences_manager().get_subsystem("com.apple.CFNetwork")
+        subsystem.category_strings()  # ['API', 'Diagnostics', 'HAR']
+        ```
+        """
         return await (await self._object.objc_call("categories")).py(list)
 
     async def categories(self) -> list[OsLogPreferencesCategory]:
+        """Return the logging preferences of each of the subsystem's categories.
+
+        ```python
+        subsystem = p.syslog.preferences_manager().get_subsystem("com.apple.CFNetwork")
+        subsystem.categories()  # [<OsLogPreferencesCategory (async)>, ...]
+        ```
+        """
         result = []
         for name in await type(self).category_strings(self):
             result.append(await self.get_category(name))
         return result
 
     async def get_category(self, name: str) -> OsLogPreferencesCategory:
+        """Return the logging preferences of the category `name`.
+
+        ```python
+        subsystem = p.syslog.preferences_manager().get_subsystem("com.apple.CFNetwork")
+        category = subsystem.get_category("HAR")
+        category.default_enabled_level()  # OsLogLevel.OFF
+        ```
+        """
         return await OsLogPreferencesCategory.create(self._client, name, self._object)
 
 
 class OsLogPreferencesManager(OsLogPreferencesBase[DarwinSymbolT_co]):
     @staticmethod
     async def create(client: "DarwinClient[DarwinSymbolT]") -> "OsLogPreferencesManager[DarwinSymbolT]":
+        """Wrap the shared `OSLogPreferencesManager`. `p.syslog.preferences_manager()` returns a cached one.
+
+        ```python
+        from rpcclient.clients.darwin.subsystems.syslog import OsLogPreferencesManager
+        manager = OsLogPreferencesManager.create(p)
+        manager.get_enabled_level()  # an OsLogLevel
+        ```
+        """
         obj = await (await client.symbols.objc_getClass("OSLogPreferencesManager")).objc_call("sharedManager")
         return OsLogPreferencesManager(client, obj)
 
     async def subsystem_strings(self) -> list[str]:
+        """Return the names of the subsystems that have logging preferences.
+
+        ```python
+        p.syslog.preferences_manager().subsystem_strings()  # ['com.apple.siri.homeautomation', ...]
+        ```
+        """
         return await (await self._object.objc_call("subsystems")).py(list)
 
     async def subsystems(self) -> list[OsLogPreferencesSubsystem]:
+        """Return the logging preferences of every subsystem. This takes a while: there are hundreds of them.
+
+        ```python
+        p.syslog.preferences_manager().subsystems()  # [<OsLogPreferencesSubsystem (async)>, ...]
+        ```
+        """
         result = []
         for name in await type(self).subsystem_strings(self):
             result.append(await self.get_subsystem(name))
         return result
 
     async def get_subsystem(self, name: str) -> OsLogPreferencesSubsystem[DarwinSymbolT_co]:
+        """Return the logging preferences of the subsystem `name`.
+
+        ```python
+        subsystem = p.syslog.preferences_manager().get_subsystem("com.apple.CFNetwork")
+        subsystem.category_strings()  # ['API', 'Diagnostics', 'HAR']
+        ```
+        """
         return await OsLogPreferencesSubsystem.create(self._client, name)
 
 
@@ -135,6 +263,14 @@ class Syslog(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbol
 
     @cached_async_method
     async def preferences_manager(self) -> OsLogPreferencesManager[DarwinSymbolT_co]:
+        """Return the shared `OSLogPreferencesManager` (created once, then cached): the entry point to the logging
+        levels of every subsystem and category.
+
+        ```python
+        manager = p.syslog.preferences_manager()
+        manager.get_subsystem("com.apple.CFNetwork").category_strings()  # ['API', 'Diagnostics', 'HAR']
+        ```
+        """
         return await OsLogPreferencesManager.create(self._client)
 
     @cached_async_method
@@ -225,21 +361,50 @@ class Syslog(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbol
         return await self._arm_enable_har_global()
 
     async def install_cfnetwork_diagnostics_profile(self) -> None:
+        """Enable CFNetwork's diagnostic logging for all users, by setting `AppleCFNetworkDiagnosticLogging` to 3 in
+        the global preferences domain.
+
+        ```python
+        p.syslog.install_cfnetwork_diagnostics_profile()
+        ```
+        """
         await self._client.preferences.cf.set(
             "AppleCFNetworkDiagnosticLogging", 3, GLOBAL_DOMAIN, username="kCFPreferencesAnyUser"
         )
 
     async def remove_cfnetwork_diagnostics_profile(self) -> None:
+        """Undo install_cfnetwork_diagnostics_profile().
+
+        ```python
+        p.syslog.remove_cfnetwork_diagnostics_profile()
+        ```
+        """
         await self._client.preferences.cf.remove(
             "AppleCFNetworkDiagnosticLogging", GLOBAL_DOMAIN, username="kCFPreferencesAnyUser"
         )
 
     async def set_harlogger_for_process(self, value: bool, pid: int) -> None:
+        """Turn CFNetwork's HAR logging on or off inside the process `pid`, by patching the flag in its memory, and
+        enable the global HAR capture (see set_har_capture_global()).
+
+        ```python
+        proc = p.processes.get_by_basename("MobileSafari")
+        p.syslog.set_harlogger_for_process(True, proc.pid)
+        ```
+        """
         process = await self._client.processes.get_by_pid(pid)
         await self._set_harlogger_for_process(value, process)
         await self.set_har_capture_global(True)
 
     async def set_harlogger_for_all(self, value: bool, expression: str | None = None) -> None:
+        """Like set_harlogger_for_process(), for every process, or only for those whose basename contains
+        `expression`.
+
+        ```python
+        p.syslog.set_harlogger_for_all(True)
+        p.syslog.set_harlogger_for_all(False, "Safari")
+        ```
+        """
         for p in await self._client.processes.list():
             if p.pid == 0:
                 continue
@@ -256,6 +421,10 @@ class Syslog(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbol
         """
         enable/disable unredacted logs (allows seeing the <private> strings)
         https://github.com/EthanArbuckle/unredact-private-os_logs
+
+        ```python
+        p.syslog.set_unredacted_logs()  # restarts logd to apply it
+        ```
         """
         async with await self._client.preferences.sc.open(
             "/Library/Preferences/Logging/com.apple.system.logging.plist"
@@ -267,6 +436,10 @@ class Syslog(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbol
         """
         enable/disable HAR logging
         https://github.com/doronz88/harlogger
+
+        ```python
+        p.syslog.set_har_capture_global()
+        ```
         """
         users = ["mobile", "root"]
         if enable:

@@ -10,7 +10,15 @@ if TYPE_CHECKING:
 
 
 class MobileGestalt(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
-    """Thin wrapper around MobileGestalt MGCopyAnswer/MGSetAnswer keys."""
+    """Thin wrapper around MobileGestalt MGCopyAnswer/MGSetAnswer keys.
+
+    Each key has a method of its own name that returns its answer (None when the device has none):
+
+    ```python
+    p.mobile_gestalt.ProductType()  # e.g. 'iPhone17,3'
+    p.mobile_gestalt.DiskUsage()  # dict
+    ```
+    """
 
     def __init__(self, client: "IosClient[DarwinSymbolT_co]") -> None:
         self._client = client
@@ -394,9 +402,22 @@ class MobileGestalt(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSy
     async def get_answer(
         self, key: str, typ: type[CfSerializableT] | tuple[type[CfSerializableT], ...] = CfSerializableAny
     ) -> CfSerializableT:
-        """Return the MGCopyAnswer value for a given key."""
+        """Return the MGCopyAnswer value for a given key.
+
+        Pass `typ` to assert the type of the answer.
+
+        ```python
+        p.mobile_gestalt.get_answer("ProductType")  # e.g. 'iPhone17,3'
+        p.mobile_gestalt.get_answer("HasBaseband", bool)  # raises if the answer is not a bool
+        ```
+        """
         return await (await self._client.symbols.MGCopyAnswer(await self._client.cf(key))).py(typ)
 
     async def set_answer(self, key: str, value: CfSerializable) -> CfSerializable:
-        """Set the MGSetAnswer value for a given key."""
+        """Set the MGSetAnswer value for a given key.
+
+        ```python
+        p.mobile_gestalt.set_answer("UserAssignedDeviceName", "my-iphone")
+        ```
+        """
         return await self._client.symbols.MGSetAnswer(await self._client.cf(key), await self._client.cf(value))

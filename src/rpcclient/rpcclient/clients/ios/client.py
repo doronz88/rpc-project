@@ -73,15 +73,32 @@ class IosClient(DarwinClient[DarwinSymbolT_co]):
         return Installations(self)
 
     async def roots(self) -> list[str]:
-        """get a list of all accessible darwin roots when used for lookup of files/preferences/..."""
+        """get a list of all accessible darwin roots when used for lookup of files/preferences/...
+
+        ```python
+        p.roots()  # ['/', '/var/root', '/var/mobile']
+        ```
+        """
         return [*(await super().roots()), "/var/mobile"]
 
     async def get_airplane_mode(self) -> bool:
+        """Return whether the device is in airplane mode.
+
+        ```python
+        p.get_airplane_mode()  # False
+        ```
+        """
         # use MobileGestalt for a more accurate result
         return await type(self.mobile_gestalt).AirplaneMode(self.mobile_gestalt)
 
     async def set_airplane_mode(self, value: bool) -> None:
-        """set whether the device should enter airplane mode (turns off baseband, bt, etc...)"""
+        """set whether the device should enter airplane mode (turns off baseband, bt, etc...)
+
+        ```python
+        p.set_airplane_mode(True)
+        p.get_airplane_mode()  # True
+        ```
+        """
         radio_preferences = await (await self.symbols.objc_getClass("RadiosPreferences")).objc_call("new")
         await radio_preferences.objc_call("setAirplaneMode:", value)
         await radio_preferences.objc_call("synchronize")

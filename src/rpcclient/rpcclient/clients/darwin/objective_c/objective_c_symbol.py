@@ -42,6 +42,16 @@ class ObjectiveCSymbol(AbstractDarwinSymbol, Generic[DarwinSymbolT_co]):
     """
     Wrapper object for an objective-c symbol.
     Allowing easier access to its properties, methods and ivars.
+
+    An attribute is looked up as an ivar, then a property, then a method of the object, with `_` for each `:` of a
+    selector. The class description is loaded on first use (or by `reload()`).
+
+    ```python
+    d = p.cf({"a": 1}).objc_symbol
+    d.count  # <DarwinSymbol: 0x1>
+    d.setObject_forKey_(p.cf(2), p.cf("b"))
+    d.py()  # {'a': 1, 'b': 2}
+    ```
     """
 
     _attrs = frozenset({
@@ -84,29 +94,77 @@ class ObjectiveCSymbol(AbstractDarwinSymbol, Generic[DarwinSymbolT_co]):
         return self._client.symbol(value)
 
     async def peek(self, count: int, offset: int = 0) -> bytes:
+        """Read `count` bytes of remote memory, starting `offset` bytes after this address.
+
+        ```python
+        utf8 = p.objc_symbol(p.cf("hello").objc_call("UTF8String"))
+        utf8.peek(5)  # b'hello'
+        ```
+        """
         return await self._sym.peek(count, offset)
 
     async def poke(self, buf: bytes, offset: int = 0) -> Any:
+        """Write `buf` to remote memory, starting `offset` bytes after this address.
+
+        ```python
+        buf = p.objc_symbol(p.symbols.malloc(8))
+        buf.poke(b"abc")
+        buf.peek(3)  # b'abc'
+        ```
+        """
         return await self._sym.poke(buf, offset)
 
     async def peek_str(self, encoding="utf-8") -> str:
-        """peek string at given address"""
+        """peek string at given address
+
+        ```python
+        utf8 = p.objc_symbol(p.cf("hello").objc_call("UTF8String"))
+        utf8.peek_str()  # 'hello'
+        ```
+        """
         return await self._sym.peek_str(encoding=encoding)
 
     @property
     def arch(self) -> object:
+        """The CPU architecture of the client this symbol belongs to (see `CoreClient.arch`).
+
+        ```python
+        p.cf("hello").objc_symbol.arch == p.arch  # True
+        ```
+        """
         return self._client.arch
 
     @property
     def endianness(self) -> str:
+        """The `struct` byte-order character of the client this symbol belongs to.
+
+        ```python
+        p.cf("hello").objc_symbol.endianness  # '<'
+        ```
+        """
         return self._client._endianness
 
     async def get_dl_info(self) -> Dl_info:
+        """Get dladdr()'s answer for this address (see `Symbol.get_dl_info()`).
+
+        ```python
+        p.objc_symbol(p.symbols.malloc).get_dl_info().dli_sname  # 'malloc'
+        ```
+        """
         return await self._sym.get_dl_info()
 
     async def reload(self) -> None:
         """
         Reload object's in-memory layout.
+
+        This fills `class_`, `ivars` (with their current values), `properties` and `methods`.
+
+        ```python
+        d = p.cf({"a": 1}).objc_symbol  # <ObjectiveCSymbol 0x65909f0e0 Class: <not loaded>>
+        d.reload()
+        d.class_.name  # '__NSDictionaryM'
+        [ivar.name for ivar in d.ivars]  # the names of its instance variables
+        ```
         """
         object_data = await self._client.showobject(self)
 
@@ -132,6 +190,16 @@ class ObjectiveCSymbol(AbstractDarwinSymbol, Generic[DarwinSymbolT_co]):
     async def show(self, dump_to: str | None = None, recursive: bool = False) -> None:
         """
         Print to terminal the highlighted class description.
+
+        The ivars are printed with their current values. With `dump_to`, the description is also written to
+        `<dump_to>/<class name>.m` on the local machine.
+
+        ```python
+        null = p.objc_get_class("NSNull").objc_call("null").objc_symbol
+        null.show()  # prints "@interface NSNull: NSObject <NSCopying,NSSecureCoding> ..."
+        null.show(recursive=True)  # with the methods of NSObject too
+        ```
+
         :param dump_to: directory to dump.
         :param recursive: Show methods of super classes.
         """
@@ -150,6 +218,17 @@ class ObjectiveCSymbol(AbstractDarwinSymbol, Generic[DarwinSymbolT_co]):
     async def objc_call(self, selector: str, *params, **kwargs) -> Any:
         """
         Make objc_call() from self return ObjectiveCSymbol when it's an objc symbol.
+
+        That is the case when the object was loaded (`reload()`) and its own class implements `selector` with the
+        return type `id`; otherwise the result is a plain symbol.
+
+        ```python
+        d = p.cf({"a": 1}).objc_symbol
+        d.reload()
+        d.objc_call("objectForKey:", p.cf("a"))  # <ObjectiveCSymbol 0xb092d53dcf64a3ec Class: <not loaded>>
+        d.objc_call("count")  # <DarwinSymbol: 0x1>
+        ```
+
         :param selector: Selector to execute.
         :param params: Additional parameters.
         :return: ObjectiveCSymbol when return type is an objc symbol.
@@ -162,12 +241,26 @@ class ObjectiveCSymbol(AbstractDarwinSymbol, Generic[DarwinSymbolT_co]):
         return symbol.objc_symbol if is_objc_type else symbol
 
     def get_method(self, name: str) -> Method[DarwinSymbolT_co]:
+        """Get the method named `name` (a selector) that the object's own class implements.
+
+        The object has to be loaded first (`reload()`). A selector that is not found raises `AttributeError`.
+
+        ```python
+        d = p.cf({"a": 1}).objc_symbol
+        d.reload()
+        d.get_method("count").return_type  # 'unsigned long long'
+        ```
+        """
         for method in self.methods:
             if method.name == name:
                 return method
         raise AttributeError(f'Method "{name}" does not exist')
 
     async def set_ivar(self: "ObjectiveCSymbol[DarwinSymbolT]", name: str, value: DarwinSymbolT) -> None:
+        """Write `value` into the instance variable `name` of the object.
+
+        The object has to be loaded first (`reload()`). An unknown name raises `SettingIvarError`.
+        """
         try:
             ivars = self.ivars
             assert self.class_ is not None
@@ -232,7 +325,17 @@ class ObjectiveCSymbol(AbstractDarwinSymbol, Generic[DarwinSymbolT_co]):
 
     @property
     def symbols_jar(self) -> SymbolsJar[DarwinSymbolT_co]:
-        """Get a BaseSymbolsJar object for quick operations on all methods"""
+        """Get a BaseSymbolsJar object for quick operations on all methods
+
+        The jar maps each selector the object's own class implements to its runtime `Method` handle
+        (`method.address`, not its implementation). The object has to be loaded first (`reload()`).
+
+        ```python
+        d = p.cf({"a": 1}).objc_symbol
+        d.reload()
+        d.symbols_jar["count"] == d.get_method("count").address  # True
+        ```
+        """
         jar = SymbolsJar(self._client)
 
         for m in self.methods:
@@ -316,6 +419,18 @@ class ObjectiveCSymbol(AbstractDarwinSymbol, Generic[DarwinSymbolT_co]):
     async def get(
         self, name: str
     ) -> "ObjectiveCSymbol[DarwinSymbolT_co] | DarwinSymbolT_co | Any | BoundObjectiveCMethod[DarwinSymbolT_co]":
+        """Get the member `name` (an ivar name, a property name or a selector) of the object.
+
+        An ivar gives its value, a property the result of calling its getter, and a method an object to call with
+        the arguments. The object is loaded first if needed. Attribute access does the same, except for names that
+        start with `_`: those are reachable only through `get()`. An unknown name raises `AttributeError`.
+
+        ```python
+        d = p.cf({"a": 1}).objc_symbol
+        d.get("count")  # <DarwinSymbol: 0x1>
+        d.get("objectForKey:")(p.cf("a")).py()  # 1
+        ```
+        """
         if self.class_ is None:
             await self.reload()
             assert self.class_ is not None
@@ -391,6 +506,13 @@ class ObjectiveCSymbol(AbstractDarwinSymbol, Generic[DarwinSymbolT_co]):
         return f"<{self.__class__.__name__} 0x{int(self):x} Class: {class_name}>"
 
     async def call(self, *args: RemoteCallArg) -> DarwinSymbolT_co:
+        """Call this address as a function pointer (see `Symbol.call()`). Calling the object does the same.
+
+        ```python
+        getpid = p.objc_symbol(p.symbols.getpid)
+        getpid.call() == p.get_pid()  # True
+        ```
+        """
         return await self._sym.call(*args)
 
     async def __call__(self, *args: RemoteCallArg) -> DarwinSymbolT_co:

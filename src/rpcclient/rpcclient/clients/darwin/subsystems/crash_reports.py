@@ -22,6 +22,10 @@ class CrashReports(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[Darwin
         """
         enable/disable crash reports symbolication
         https://github.com/dlevi309/Symbolicator
+
+        ```python
+        p.reports.crash_reports.set_symbolicated()
+        ```
         """
         await self._client.preferences.cf.set("SymbolicateCrashes", enabled, "com.apple.CrashReporter", "root")
 
@@ -29,7 +33,14 @@ class CrashReports(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[Darwin
         await self._client.preferences.cf.set("SymbolicateCrashes", enabled, "com.apple.osanalytics", "root")
 
     async def list(self, prefixed: str = "") -> list[CrashReportBase]:
-        """get a list of all crash reports as CrashReport parsed objects"""
+        """get a list of all crash reports as CrashReport parsed objects
+
+        ```python
+        reports = p.reports.crash_reports.list()
+        reports[0].filename  # the path of its .ips file
+        p.reports.crash_reports.list("JetsamEvent")  # only the reports whose file name starts with it
+        ```
+        """
         result = []
         for root in await self._client.roots():
             root = Path(root) / self._crash_reports_dir
@@ -44,7 +55,13 @@ class CrashReports(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[Darwin
         return result
 
     async def clear(self, prefixed: str = "") -> None:
-        """remove all existing crash reports"""
+        """remove all existing crash reports
+
+        ```python
+        p.reports.crash_reports.clear("SpringBoard")  # only the reports whose file name starts with it
+        p.reports.crash_reports.clear()
+        ```
+        """
         for entry in await self.list(prefixed=prefixed):
             # list() always sets the filename, but pycrashreport types it as optional
             if entry.filename is not None:

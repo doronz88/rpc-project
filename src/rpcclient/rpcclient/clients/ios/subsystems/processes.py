@@ -27,6 +27,13 @@ class IosProcesses(DarwinProcesses[DarwinSymbolT_co]):
 
         BackBoardServices reference:
         https://github.com/swigger/debugserver-ios/blob/master/inc/BackBoardServices.framework/Headers/BackBoardServices.h
+
+        ```python
+        p.load_framework("BackBoardServices")
+        proc = p.processes.launch("com.apple.Preferences")
+        proc.path()  # '/Applications/Preferences.app/Preferences'
+        p.processes.launch("com.example.app", disable_aslr=True, stdout="/tmp/app.out", stderr="/tmp/app.err")
+        ```
         """
         debug_options = {}
         options = {}

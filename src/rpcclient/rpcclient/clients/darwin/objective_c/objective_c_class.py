@@ -25,6 +25,16 @@ Ivar = namedtuple("Ivar", "name type_ offset")
 class Class(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
     """
     Wrapper for ObjectiveC Class object.
+
+    `name`, `super`, `protocols`, `ivars`, `properties` and `methods` describe the class. A class method can be
+    called as an attribute, with `_` for each `:` of its selector, or looked up by selector with `[]`.
+
+    ```python
+    NSString = p.objc_get_class("NSString")
+    NSString.stringWithUTF8String_("hi").py()  # 'hi'
+    NSString["stringWithUTF8String:"]("hi").py()  # 'hi'
+    NSString.super  # <objC Class "NSObject">
+    ```
     """
 
     def __init__(
@@ -57,6 +67,15 @@ class Class(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT
     async def from_class_name(client: "DarwinClient[DarwinSymbolT]", class_name: str) -> "Class[DarwinSymbolT]":
         """
         Create ObjectiveC Class from given class name.
+
+        A class that is not loaded in the server process raises `GettingObjectiveCClassError`.
+        `p.objc_get_class()` does the same and caches the result.
+
+        ```python
+        from rpcclient.clients.darwin.objective_c.objective_c_class import Class
+        Class.from_class_name(p, "NSDate")  # <objC Class "NSDate">
+        ```
+
         :param rpcclient.darwin.client.DarwinClient client: Darwin client.
         :param class_name: Class name.
         """
@@ -73,6 +92,14 @@ class Class(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT
     def sanitize_name(name: str) -> str:
         """
         Sanitize python name to ObjectiveC name.
+
+        Each `_` becomes a `:`, except a leading one.
+
+        ```python
+        from rpcclient.clients.darwin.objective_c.objective_c_class import Class
+        Class.sanitize_name("stringWithUTF8String_")  # 'stringWithUTF8String:'
+        Class.sanitize_name("_setObject_forKey_")  # '_setObject:forKey:'
+        ```
         """
         name = "_" + name[1:].replace("_", ":") if name.startswith("_") else name.replace("_", ":")
         return name
@@ -81,6 +108,12 @@ class Class(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT
         """
         Reload class object data.
         Should be used whenever the class layout changes (for example, during method swizzling)
+
+        ```python
+        NSString = p.get_class_list()["NSString"]  # not loaded yet: <objC Class "">
+        NSString.reload()
+        NSString  # <objC Class "NSString">
+        ```
         """
         objc_class = self._class_object if self._class_object else await self._client.symbols.objc_getClass(self.name)
         class_description = await self._client.showclass(objc_class)
@@ -102,6 +135,13 @@ class Class(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT
     def show(self, dump_to: str | None = None) -> None:
         """
         Print to terminal the highlighted class description.
+
+        With `dump_to`, the description is also written to `<dump_to>/<class name>.m` on the local machine.
+
+        ```python
+        p.objc_get_class("NSNull").show()  # prints "@interface NSNull: NSObject <NSCopying,NSSecureCoding> ..."
+        ```
+
         :param dump_to: directory to dump.
         """
         formatted = str(self)
@@ -114,6 +154,12 @@ class Class(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT
     async def objc_call(self, sel: str, *args, **kwargs) -> DarwinSymbolT_co:
         """
         Invoke a selector on the given class object.
+
+        ```python
+        NSString = p.objc_get_class("NSString")
+        NSString.objc_call("stringWithUTF8String:", "hi").py()  # 'hi'
+        ```
+
         :param sel: Selector name.
         :return: whatever the selector returned as a symbol.
         """
@@ -122,6 +168,18 @@ class Class(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT
     def get_method(self, name: str) -> objc.Method[DarwinSymbolT_co] | None:
         """
         Get a specific method implementation.
+
+        Only the methods the class itself implements are searched, not those of its super classes. None is returned
+        when there is no such method.
+
+        ```python
+        method = p.objc_get_class("NSString").get_method("stringWithUTF8String:")
+        method.is_class  # True
+        method.return_type  # 'id'
+        method.args_types  # ['id', 'SEL', 'const char *']
+        method.imp  # the address of its implementation, as a symbol
+        ```
+
         :param name: Method name.
         :return: Method.
         """
@@ -132,6 +190,10 @@ class Class(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT
     def iter_supers(self):
         """
         Iterate over the super classes of the class.
+
+        ```python
+        [c.name for c in p.objc_get_class("NSMutableDictionary").iter_supers()]  # ['NSDictionary', 'NSObject']
+        ```
         """
         sup = self.super
         while sup is not None:
@@ -149,7 +211,16 @@ class Class(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT
 
     @property
     def symbols_jar(self: "Class[DarwinSymbolT_co]") -> SymbolsJar[DarwinSymbolT_co]:
-        """Get a BaseSymbolsJar object for quick operations on all methods"""
+        """Get a BaseSymbolsJar object for quick operations on all methods
+
+        The jar maps `[ClassName selector]` to the runtime `Method` handle (`method.address`, not its implementation)
+        of each method the class itself implements.
+
+        ```python
+        jar = p.objc_get_class("NSMutableDictionary").symbols_jar
+        jar["[NSMutableDictionary dictionaryWithCapacity:]"]  # <DarwinSymbol: 0x1ab103541>
+        ```
+        """
         jar = SymbolsJar(self._client)
 
         for m in self.methods:
@@ -158,6 +229,12 @@ class Class(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT
         return jar
 
     async def bundle_path(self) -> Path:
+        """Get the path of the bundle (framework) the class is defined in.
+
+        ```python
+        p.objc_get_class("NSString").bundle_path()  # PosixPath('/System/Library/Frameworks/Foundation.framework')
+        ```
+        """
         return Path(
             str(
                 await (

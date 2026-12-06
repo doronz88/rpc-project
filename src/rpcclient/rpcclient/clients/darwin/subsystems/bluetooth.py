@@ -34,26 +34,68 @@ class Bluetooth(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSym
         return self._bluetooth_manager
 
     async def is_on(self) -> bool:
+        """Return whether Bluetooth is turned on.
+
+        ```python
+        p.bluetooth.is_on()
+        ```
+        """
         return await (await self._get_bluetooth_manager()).objc_call("enabled") == 1
 
     async def turn_on(self) -> None:
+        """Turn Bluetooth on.
+
+        ```python
+        p.bluetooth.turn_on()
+        ```
+        """
         await self._set(is_on=1)
 
     async def turn_off(self) -> None:
+        """Turn Bluetooth off.
+
+        ```python
+        p.bluetooth.turn_off()
+        ```
+        """
         await self._set(is_on=0)
 
     async def address(self) -> str | None:
+        """Return the device's own Bluetooth address.
+
+        ```python
+        p.bluetooth.address()
+        ```
+        """
         addr = await (await (await self._get_bluetooth_manager()).objc_call("localAddress")).py()
         assert addr is None or isinstance(addr, str)
         return addr
 
     async def connected(self) -> bool:
+        """Return whether any Bluetooth device is connected.
+
+        ```python
+        p.bluetooth.connected()
+        ```
+        """
         return bool(await (await self._get_bluetooth_manager()).objc_call("connected"))
 
     async def get_discoverable(self) -> bool:
+        """Return whether the device is discoverable by other Bluetooth devices.
+
+        ```python
+        p.bluetooth.get_discoverable()
+        ```
+        """
         return bool(await (await self._get_bluetooth_manager()).objc_call("isDiscoverable"))
 
     async def set_discoverable(self, value: bool) -> None:
+        """Make the device discoverable by other Bluetooth devices, or not.
+
+        ```python
+        p.bluetooth.set_discoverable(True)
+        ```
+        """
         await (await self._get_bluetooth_manager()).objc_call("setDiscoverable:", value)
 
     async def _set(self, is_on) -> None:

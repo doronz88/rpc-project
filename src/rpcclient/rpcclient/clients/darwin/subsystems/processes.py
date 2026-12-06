@@ -231,7 +231,13 @@ class Thread(ClientBound[DarwinClientT_co]):
 
     @property
     def thread_id(self) -> int:
-        """Return the Mach thread id."""
+        """Return the Mach thread id.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        [thread.thread_id for thread in proc.threads()]
+        ```
+        """
         return self._thread_id
 
     async def get_state(self) -> BinaryStruct:
@@ -257,7 +263,14 @@ class Thread(ClientBound[DarwinClientT_co]):
 
 class IntelThread64(Thread[DarwinClientT_co]):
     async def get_state(self) -> x86_thread_state64_t:
-        """Fetch the x86_64 thread state."""
+        """Fetch the x86_64 thread state.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        state = proc.threads()[0].get_state()
+        hex(state.rip), hex(state.rsp)
+        ```
+        """
         async with (
             self._client.safe_malloc(x86_thread_state64_t.SIZE) as p_state,
             self._client.safe_malloc(x86_thread_state64_t.SIZE) as p_thread_state_count,
@@ -282,7 +295,14 @@ class IntelThread64(Thread[DarwinClientT_co]):
 
 class ArmThread64(Thread[DarwinClientT_co]):
     async def get_state(self) -> arm_thread_state64_t:
-        """Fetch the ARM64 thread state."""
+        """Fetch the ARM64 thread state.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        state = proc.threads()[0].get_state()
+        hex(state.pc), hex(state.sp), hex(state.lr), state.x[0]
+        ```
+        """
         async with (
             self._client.safe_malloc(arm_thread_state64_t.SIZE) as p_state,
             self._client.safe_malloc(arm_thread_state64_t.SIZE) as p_thread_state_count,
@@ -305,12 +325,27 @@ class ArmThread64(Thread[DarwinClientT_co]):
             raise BadReturnValueError("thread_set_state() failed")
 
     async def suspend(self) -> None:
-        """Suspend execution of the ARM64 thread."""
+        """Suspend execution of the ARM64 thread.
+
+        ```python
+        thread = p.processes.get_by_pid(pid).threads()[0]
+        thread.suspend()
+        thread.get_state()
+        thread.resume()
+        ```
+        """
         if await self._client.symbols.thread_suspend(self._thread_id):
             raise BadReturnValueError("thread_suspend() failed")
 
     async def resume(self) -> None:
-        """Resume execution of the ARM64 thread."""
+        """Resume execution of the ARM64 thread.
+
+        ```python
+        thread = p.processes.get_by_pid(pid).threads()[0]
+        thread.suspend()
+        thread.resume()
+        ```
+        """
         if await self._client.symbols.thread_resume(self._thread_id):
             raise BadReturnValueError("thread_resume() failed")
 
@@ -327,7 +362,13 @@ class Region(Generic[DarwinSymbolT_co]):
 
     @property
     def size(self) -> int:
-        """Return the region size in bytes."""
+        """Return the region size in bytes.
+
+        ```python
+        region = p.processes.get_by_basename("Finder").regions()[0]
+        region.size == region.end - region.start  # True
+        ```
+        """
         return self.end - self.start
 
 
@@ -414,15 +455,36 @@ class ProcessSymbol(AbstractSymbol, ClientBound["DarwinClient[DarwinSymbolT_co]"
         return type(self)(value, self.process)
 
     async def peek(self, count: int, offset: int = 0) -> bytes:
-        """Read bytes from process memory at this address."""
+        r"""Read bytes from process memory at this address.
+
+        ```python
+        base = p.processes.get_by_basename("Finder").images()[0].address
+        base.peek(4)  # b'\xcf\xfa\xed\xfe'
+        base.peek(4, offset=4)  # the same as (base + 4).peek(4)
+        ```
+        """
         return await self.process.peek(self + offset, count)
 
     async def poke(self, buf: bytes, offset: int = 0) -> None:
-        """Write bytes to process memory at this address."""
+        r"""Write bytes to process memory at this address.
+
+        ```python
+        buf = p.processes.get_by_pid(pid).vm_allocate(0x1000)
+        buf.poke(b"hello\x00")
+        buf.peek(5)  # b'hello'
+        ```
+        """
         return await self.process.poke(self + offset, buf)
 
     async def peek_str(self, encoding="utf-8") -> str:
-        """peek string at given address"""
+        r"""peek string at given address
+
+        ```python
+        buf = p.processes.get_by_pid(pid).vm_allocate(0x1000)
+        buf.poke(b"hello\x00")
+        buf.peek_str()  # 'hello'
+        ```
+        """
         return await self.process.peek_str(self, encoding)
 
     async def dl_info(self) -> Dl_info:
@@ -430,14 +492,38 @@ class ProcessSymbol(AbstractSymbol, ClientBound["DarwinClient[DarwinSymbolT_co]"
         raise NotImplementedError("dl_info isn't implemented for remote process symbols")
 
     async def name(self) -> str:
-        """Return the symbol name for this address."""
+        """Return the symbol name for this address.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        proc.get_symbol_address("malloc", "libsystem_malloc.dylib").name()  # 'malloc'
+        ```
+        """
         return await self.process.get_symbol_name(self)
 
     async def filename(self) -> str:
-        """Return the image path containing this symbol."""
+        """Return the image path containing this symbol.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        proc.get_symbol_address("malloc", "libsystem_malloc.dylib").filename()
+        # '/usr/lib/system/libsystem_malloc.dylib'
+        ```
+        """
         return (await self.process.get_symbol_image(await type(self).name(self))).path
 
     async def get_dl_info(self) -> Dl_info:
+        """Return the dladdr() info of this address, as resolved inside the server process.
+
+        The lookup does not run in the target process, so it is only meaningful for addresses the two processes
+        share (the dyld shared cache).
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        info = proc.get_symbol_address("malloc", "libsystem_malloc.dylib").get_dl_info()
+        info.dli_sname, info.dli_fname  # ('malloc', '/usr/lib/system/libsystem_malloc.dylib')
+        ```
+        """
         async with self._client.safe_malloc(DL_INFO_SIZE) as info:
             if await self._client.symbols.dladdr(self, info) == 0:
                 await self._client.raise_errno_exception(f"failed to extract info for: {self}")
@@ -445,10 +531,26 @@ class ProcessSymbol(AbstractSymbol, ClientBound["DarwinClient[DarwinSymbolT_co]"
 
     @property
     def arch(self) -> object:
+        """Return the architecture of the client this symbol belongs to (an ARCH_* value).
+
+        ```python
+        from rpcclient.protos.rpc_pb2 import ARCH_ARM64
+
+        base = p.processes.get_by_basename("Finder").images()[0].address
+        base.arch == ARCH_ARM64  # True on Apple silicon
+        ```
+        """
         return self._client.arch
 
     @property
     def endianness(self) -> str:
+        """Return the byte order of the client this symbol belongs to, as a struct format prefix.
+
+        ```python
+        base = p.processes.get_by_basename("Finder").images()[0].address
+        base.endianness  # '<'
+        ```
+        """
         return self._client._endianness
 
     def call(self, *args, **kwargs) -> NoReturn:
@@ -496,17 +598,38 @@ class MachPortInfo:
 
     @property
     def has_recv_right(self) -> bool:
-        """Return True if the port has a receive right."""
+        """Return True if the port has a receive right.
+
+        ```python
+        async for port in p.processes.get_pid_mach_ports(1):
+            if port.has_recv_right:
+                print(hex(port.name), port.rights)
+        ```
+        """
         return "recv" in self.rights
 
     @property
     def has_send_right(self) -> bool:
-        """Return True if the port has a send right."""
+        """Return True if the port has a send right.
+
+        ```python
+        async for port in p.processes.get_pid_mach_ports(1):
+            if port.has_send_right:
+                print(hex(port.name), port.rights)
+        ```
+        """
         return "send" in self.rights
 
     @property
     def has_send_once_right(self) -> bool:
-        """Return True if the port has a send-once right."""
+        """Return True if the port has a send-once right.
+
+        ```python
+        async for port in p.processes.get_pid_mach_ports(1):
+            if port.has_send_once_right:
+                print(hex(port.name), port.rights)
+        ```
+        """
         return "send-once" in self.rights
 
 
@@ -534,7 +657,14 @@ class SymbolOwner(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinS
         self.symbol_owner_opaque2: ProcessSymbol[DarwinSymbolT_co] = symbol_owner_opaque2
 
     async def get_symbol_address(self, name: str) -> ProcessSymbol[DarwinSymbolT_co]:
-        """Resolve a symbol address by name."""
+        """Resolve a symbol address by name.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        owner = proc.symbolicator().get_symbol_owner("libsystem_malloc.dylib")
+        owner.get_symbol_address("malloc")  # <ProcessSymbol: 0x...>
+        ```
+        """
         symbol = await self._client.symbols.CSSymbolOwnerGetSymbolWithName(
             self.symbol_owner_opaque1,
             self.symbol_owner_opaque2,
@@ -560,7 +690,14 @@ class Symbolicator(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[Darwin
         self.symbolicator_opaque2: ProcessSymbol[DarwinSymbolT_co] = symbolicator_opaque2
 
     async def get_symbol_owner(self, library_basename: str) -> SymbolOwner[DarwinSymbolT_co]:
-        """Resolve a symbol owner by library basename."""
+        """Resolve a symbol owner by library basename.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        owner = proc.symbolicator().get_symbol_owner("libsystem_malloc.dylib")
+        owner.get_symbol_address("free")
+        ```
+        """
         symbol_owner = await self._client.symbols.CSSymbolicatorGetSymbolOwnerWithNameAtTime(
             self.symbolicator_opaque1,
             self.symbolicator_opaque2,
@@ -585,32 +722,76 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             self._thread_class = IntelThread64
 
     async def kill(self, sig: int = SIGTERM) -> None:
-        """Send a signal to the remote process."""
+        """Send a signal to the remote process.
+
+        ```python
+        result = p.spawn(["/bin/sleep", "60"], stdin="", stdout=None, background=True)
+        proc = p.processes.get_by_pid(result.pid)
+        proc.kill()  # SIGTERM; pass another signal to override, e.g. proc.kill(SIGKILL)
+        ```
+        """
         return await self._client.processes.kill(self._pid, sig)
 
     async def waitpid(self, flags: int = 0) -> int:
-        """Wait for the remote process to change state and return status."""
+        """Wait for the remote process to change state and return status.
+
+        Only children of the server can be waited for. `flags` takes the waitpid(2) options (1 is WNOHANG).
+
+        ```python
+        proc = p.processes.get_by_pid(pid)
+        proc.waitpid(1)  # 0 while the child is still running
+        ```
+        """
         return await self._client.processes.waitpid(self._pid, flags)
 
     async def suspend(self) -> None:
-        """Suspend the remote process (undo with `resume()`)."""
+        """Suspend the remote process (undo with `resume()`).
+
+        ```python
+        proc = p.processes.get_by_pid(pid)
+        proc.suspend()
+        proc.resume()
+        ```
+        """
         if await self._client.symbols.pid_suspend(self._pid):
             await self._client.raise_errno_exception(f"pid_suspend({self._pid}) failed")
 
     async def resume(self) -> None:
-        """Resume a process suspended by `suspend()`."""
+        """Resume a process suspended by `suspend()`.
+
+        ```python
+        proc = p.processes.get_by_pid(pid)
+        proc.suspend()
+        proc.resume()
+        ```
+        """
         if await self._client.symbols.pid_resume(self._pid):
             await self._client.raise_errno_exception(f"pid_resume({self._pid}) failed")
 
     async def vm_protect(self, address: int, size: int, protection: int, set_maximum: bool = False) -> None:
-        """Set the protection (VM_PROT_* bits) of a memory range in the remote process."""
+        """Set the protection (VM_PROT_* bits) of a memory range in the remote process.
+
+        ```python
+        proc = p.processes.get_by_pid(pid)
+        buf = proc.vm_allocate(0x1000)
+        proc.vm_protect(buf, 0x1000, VM_PROT_READ)
+        buf.poke(b"x")  # raises BadReturnValueError: the page is read-only now
+        ```
+        """
         if await self._client.symbols.mach_vm_protect(
             await type(self).task(self), address, size, set_maximum, protection
         ):
             raise BadReturnValueError("mach_vm_protect() failed")
 
     async def peek(self, address: int, size: int) -> bytes:
-        """peek at memory address"""
+        r"""peek at memory address
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        base = proc.images()[0].address
+        proc.peek(base, 4)  # b'\xcf\xfa\xed\xfe'
+        ```
+        """
         async with self._client.safe_malloc(size) as buf, self._client.safe_malloc(8) as p_size:
             await p_size.setindex(0, size)
             if await self._client.symbols.vm_read_overwrite(
@@ -620,7 +801,15 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             return await buf.peek(size)
 
     async def peek_str(self, address: int, encoding="utf-8") -> str:
-        """peek string at memory address"""
+        r"""peek string at memory address
+
+        ```python
+        proc = p.processes.get_by_pid(pid)
+        buf = proc.vm_allocate(0x1000)
+        proc.poke(buf, b"hello\x00")
+        proc.peek_str(buf)  # 'hello'
+        ```
+        """
         size = self.PEEK_STR_CHUNK_SIZE
         buf = b""
 
@@ -636,12 +825,27 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             raise RuntimeError("Failed to find string terminator")
 
     async def poke(self, address: int, buf: bytes) -> None:
-        """poke at memory address"""
+        r"""poke at memory address
+
+        ```python
+        proc = p.processes.get_by_pid(pid)
+        buf = proc.vm_allocate(0x1000)
+        proc.poke(buf, b"hello\x00")
+        proc.peek(buf, 5)  # b'hello'
+        ```
+        """
         if await self._client.symbols.vm_write(await type(self).task(self), address, buf, len(buf)):
             raise BadReturnValueError("vm_write() failed")
 
     async def get_symbol_name(self, address: int) -> str:
-        """Resolve a symbol name for the given address."""
+        """Resolve a symbol name for the given address.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        address = proc.get_symbol_address("malloc", "libsystem_malloc.dylib")
+        proc.get_symbol_name(address)  # 'malloc'
+        ```
+        """
         if self._client.arch != ARCH_ARM64:
             raise NotImplementedError("implemented only on ARCH_ARM64")
         result = await (await type(self).vmu_object_identifier(self)).objc_call_raw("symbolForAddress:", address)
@@ -650,7 +854,13 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return await (await self._client.symbols.CSSymbolGetName(result.x0, result.x1)).peek_str()
 
     async def get_symbol_image(self, name: str) -> Image:
-        """Find the image containing the named symbol."""
+        """Find the image containing the named symbol.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        proc.get_symbol_image("malloc").path  # '/usr/lib/system/libsystem_malloc.dylib'
+        ```
+        """
         for image in await type(self).images(self):
             result = await self.get_symbol_address(name, posixpath.basename(image.path))
             if result:
@@ -659,13 +869,29 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         raise ProcessSymbolAbsentError()
 
     async def get_symbol_class_info(self, address: int) -> DarwinSymbolT_co:
-        """Return Objective-C class info for the given address."""
+        """Return Objective-C class info for the given address.
+
+        The address must point at a live Objective-C object of the process.
+
+        ```python
+        obj = p.symbols.objc_getClass("NSObject").objc_call("new")
+        info = p.processes.get_self().get_symbol_class_info(obj)
+        info.objc_call("className").py(str)  # 'NSObject'
+        ```
+        """
         return await (await type(self).vmu_object_identifier(self)).objc_call("classInfoForMemory:length:", address, 8)
 
     async def get_symbol_address(
         self, name: str, lib: str | None = None
     ) -> DarwinSymbolT_co | ProcessSymbol[DarwinSymbolT_co]:
-        """Resolve a symbol address, optionally within a library."""
+        """Resolve a symbol address, optionally within a library.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        proc.get_symbol_address("malloc", "libsystem_malloc.dylib")  # <ProcessSymbol: 0x...>
+        proc.get_symbol_address("malloc")  # the same, after searching every loaded image
+        ```
+        """
         if lib is not None:
             address = (
                 await (await type(self).vmu_object_identifier(self)).objc_call("addressOfSymbol:inLibrary:", name, lib)
@@ -678,7 +904,14 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return await self.get_symbol_address(name, posixpath.basename(image.path))
 
     async def loaded_classes(self) -> AsyncGenerator[LoadedClass]:
-        """Yield realized Objective-C classes for the process."""
+        """Yield realized Objective-C classes for the process.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        async for cls in proc.loaded_classes():
+            print(cls.name, cls.type_name, cls.binary_path)
+        ```
+        """
         realized_classes = await (await type(self).vmu_object_identifier(self)).objc_call("realizedClasses")
 
         for i in range(1, await realized_classes.objc_call("count") + 1):
@@ -689,7 +922,15 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             yield LoadedClass(name=name, type_name=type_name, binary_path=binary_path)
 
     async def images(self) -> list[Image]:
-        """get loaded image list"""
+        r"""get loaded image list
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        image = proc.images()[0]
+        image.path  # '/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder'
+        image.address.peek(4)  # b'\xcf\xfa\xed\xfe'
+        ```
+        """
         result = []
 
         async with (
@@ -712,11 +953,24 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return result
 
     async def app_images(self) -> list[Image]:
-        """Return images that belong to the app bundle."""
+        """Return images that belong to the app bundle.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        [image.path for image in proc.app_images()]
+        # ['/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder']
+        ```
+        """
         return [image for image in await type(self).images(self) if APP_SUFFIX in image.path]
 
     async def threads(self) -> list[Thread]:
-        """Return the list of threads in the process."""
+        """Return the list of threads in the process.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        proc.threads()  # [<ArmThread64 TID:...>, ...]
+        ```
+        """
         result = []
 
         async with self._client.safe_malloc(8) as threads, self._client.safe_malloc(4) as count:
@@ -732,11 +986,24 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
 
     @property
     def pid(self) -> int:
-        """get pid"""
+        """get pid
+
+        ```python
+        p.processes.get_by_basename("launchd").pid  # 1
+        ```
+        """
         return self._pid
 
     async def fds(self) -> list[Fd]:
-        """get a list of process opened file descriptors"""
+        """get a list of process opened file descriptors
+
+        ```python
+        from rpcclient.clients.darwin.subsystems.processes import FileFd
+
+        proc = p.processes.get_by_basename("Finder")
+        [fd.path for fd in proc.fds() if isinstance(fd, FileFd)]
+        ```
+        """
         result = []
         for fdstruct in await self.fd_structs():
             fd = fdstruct.fd
@@ -778,7 +1045,15 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return result
 
     async def fd_structs(self) -> list[FdStruct]:
-        """get a list of process opened file descriptors as raw structs"""
+        """get a list of process opened file descriptors as raw structs
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        entry = proc.fd_structs()[0]
+        entry.fd.proc_fd, entry.fd.proc_fdtype  # (0, 1), 1 being PROX_FDTYPE_VNODE
+        entry.struct.pvip.vip_path  # '/dev/null'
+        ```
+        """
         result = []
         size = await self._client.symbols.proc_pidinfo(self.pid, PROC_PIDLISTFDS, 0, 0, 0)
 
@@ -860,7 +1135,14 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             return result
 
     async def task_all_info(self) -> proc_taskallinfo:
-        """get a list of process opened file descriptors"""
+        """Return the process's BSD and task info (`proc_taskallinfo`) via proc_pidinfo(PROC_PIDTASKALLINFO).
+
+        ```python
+        info = p.processes.get_by_basename("Finder").task_all_info()
+        info.pbsd.pbi_name  # 'Finder'
+        info.ptinfo.pti_threadnum
+        ```
+        """
         async with self._client.safe_malloc(proc_taskallinfo.SIZE) as pti:
             if not await self._client.symbols.proc_pidinfo(
                 self.pid, PROC_PIDTASKALLINFO, 0, pti, proc_taskallinfo.SIZE
@@ -869,7 +1151,13 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             return await pti.parse(proc_taskallinfo)
 
     async def task_vm_info(self) -> task_vm_info_data_t:
-        """get TASK_VM_INFO via task_info."""
+        """get TASK_VM_INFO via task_info.
+
+        ```python
+        info = p.processes.get_by_basename("Finder").task_vm_info()
+        info.phys_footprint, info.resident_size, info.region_count
+        ```
+        """
         async with (
             self._client.safe_malloc(task_vm_info_data_t.SIZE) as vm_info,
             self._client.safe_calloc(8) as count,
@@ -880,7 +1168,14 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             return await vm_info.parse(task_vm_info_data_t)
 
     async def backtraces(self) -> list[Backtrace]:
-        """Collect backtraces for all threads in the process."""
+        """Collect backtraces for all threads in the process.
+
+        ```python
+        backtrace = p.processes.get_by_basename("Finder").backtraces()[0]
+        backtrace.thread_id
+        [frame.symbol_name for frame in backtrace.frames]  # ['mach_msg2_trap', ...]
+        ```
+        """
         result = []
         backtraces = await (await self._client.symbols.objc_getClass("VMUSampler")).objc_call(
             "sampleAllThreadsOfTask:", await type(self).task_read(self)
@@ -892,7 +1187,13 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
 
     @cached_async_method
     async def vmu_proc_info(self) -> DarwinSymbolT_co:
-        """Return the VMUProcInfo object for this task."""
+        """Return the VMUProcInfo object for this task.
+
+        ```python
+        info = p.processes.get_by_basename("Finder").vmu_proc_info()
+        info.objc_call("arguments").py(list)
+        ```
+        """
         VMUProcInfo = await self._client.symbols.objc_getClass("VMUProcInfo")
         return await (await (VMUProcInfo).objc_call("alloc")).objc_call(
             "initWithTask:", await type(self).task_read(self)
@@ -900,7 +1201,13 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
 
     @cached_async_method
     async def vmu_region_identifier(self) -> DarwinSymbolT_co:
-        """Return the VMUVMRegionIdentifier object for this task."""
+        """Return the VMUVMRegionIdentifier object for this task.
+
+        ```python
+        identifier = p.processes.get_by_basename("Finder").vmu_region_identifier()
+        identifier.objc_call("regions").objc_call("count")
+        ```
+        """
 
         VMUVMRegionIdentifier = await self._client.symbols.objc_getClass("VMUVMRegionIdentifier")
         return await (await (VMUVMRegionIdentifier).objc_call("alloc")).objc_call(
@@ -909,7 +1216,13 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
 
     @cached_async_method
     async def vmu_object_identifier(self) -> DarwinSymbolT_co:
-        """Return the VMUObjectIdentifier object for this task."""
+        """Return the VMUObjectIdentifier object for this task.
+
+        ```python
+        identifier = p.processes.get_by_basename("Finder").vmu_object_identifier()
+        identifier.objc_call("realizedClasses").objc_call("count")
+        ```
+        """
         VMUObjectIdentifier = await self._client.symbols.objc_getClass("VMUObjectIdentifier")
         return await (await (VMUObjectIdentifier).objc_call("alloc")).objc_call(
             "initWithTask:", await type(self).task_read(self)
@@ -917,7 +1230,13 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
 
     @cached_async_method
     async def symbolicator(self) -> Symbolicator[DarwinSymbolT_co]:
-        """Return a symbolicator for this task."""
+        """Return a symbolicator for this task.
+
+        ```python
+        symbolicator = p.processes.get_by_basename("Finder").symbolicator()
+        symbolicator.get_symbol_owner("libsystem_malloc.dylib").get_symbol_address("malloc")
+        ```
+        """
         symbolicator = await self._client.symbols.CSSymbolicatorCreateWithTask(
             await type(self).task_read(self), return_raw=True
         )
@@ -925,7 +1244,13 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
 
     @cached_async_method
     async def task_read(self) -> int:
-        """Return the task read port for this process."""
+        """Return the task read port for this process.
+
+        ```python
+        task = p.processes.get_by_basename("Finder").task_read()
+        task  # a mach port name (int), valid inside the server process
+        ```
+        """
         self_task_port = await self._client.symbols.mach_task_self()
 
         if self.pid == await self._client.get_pid():
@@ -939,7 +1264,14 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
 
     @cached_async_method
     async def task(self) -> int:
-        """Return the full task port for this process."""
+        """Return the full task port for this process.
+
+        ```python
+        proc = p.processes.get_by_pid(pid)
+        p.symbols.task_suspend(proc.task())
+        p.symbols.task_resume(proc.task())
+        ```
+        """
         self_task_port = await self._client.symbols.mach_task_self()
 
         if self.pid == await self._client.get_pid():
@@ -952,14 +1284,24 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
 
     @cached_async_method
     async def path(self) -> str | None:
-        """call proc_pidpath(filename, ...) at remote. review xnu header for more details."""
+        """call proc_pidpath(filename, ...) at remote. review xnu header for more details.
+
+        ```python
+        p.processes.get_by_pid(1).path()  # '/sbin/launchd'
+        ```
+        """
         async with self._client.safe_malloc(MAXPATHLEN) as path:
             path_len = await self._client.symbols.proc_pidpath(self.pid, path, MAXPATHLEN)
             return (await path.peek(path_len)).decode() if path_len else None
 
     @cached_async_method
     async def basename(self) -> str | None:
-        """Return the basename of the process path."""
+        """Return the basename of the process path.
+
+        ```python
+        p.processes.get_by_pid(1).basename()  # 'launchd'
+        ```
+        """
         path = await type(self).path(self)
         return PurePath(path).name if path else None
 
@@ -968,7 +1310,12 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return (await self.task_all_info()).pbsd
 
     async def name(self) -> str:
-        """Return the process name from task info."""
+        """Return the process name from task info.
+
+        ```python
+        p.processes.get_by_pid(1).name()  # 'launchd'
+        ```
+        """
         return (await self._get_pbsd()).pbi_name
 
     async def bundle_id(self) -> str | None:
@@ -977,6 +1324,11 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         For a signed app or daemon this is its bundle identifier (e.g. ``com.apple.CrashReporter``) -
         the domain its ``NSUserDefaults standardUserDefaults`` uses. None if the process is unsigned
         or has no identity. Works for daemons too, unlike ``SBSCopyDisplayIdentifierForProcessID``.
+
+        ```python
+        p.processes.get_by_basename("Finder").bundle_id()  # 'com.apple.finder'
+        p.processes.get_by_basename("trustd").bundle_id()  # 'com.apple.trustd'
+        ```
         """
         size = 1024
         async with self._client.safe_malloc(size) as buf:
@@ -987,7 +1339,13 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return identity.decode() if identity else None
 
     async def entitlements(self) -> dict:
-        """Return the entitlements the kernel holds for the running process ({} if it has none)."""
+        """Return the entitlements the kernel holds for the running process ({} if it has none).
+
+        ```python
+        entitlements = p.processes.get_by_basename("trustd").entitlements()
+        entitlements["application-identifier"]  # 'com.apple.trustd'
+        ```
+        """
         size = _CS_BLOB_HEADER_SIZE
         while True:
             async with self._client.safe_calloc(size) as buf:
@@ -1007,6 +1365,11 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         """Return whether the kernel enforces any sandbox profile on the process.
 
         This is true for a process under a system profile too, not only for a containerized one.
+
+        ```python
+        p.processes.get_by_basename("trustd").is_sandbox_enforced()  # True
+        p.processes.get_by_basename("launchd").is_sandbox_enforced()  # False
+        ```
         """
         ret = (await self._client.symbols.sandbox_check(self.pid, 0, SANDBOX_FILTER_NONE)).c_int32
         if ret < 0:
@@ -1019,6 +1382,12 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         """Return whether the process's sandbox allows `operation` (e.g. "file-read-data", "mach-lookup").
 
         `filter_type` is one of SANDBOX_FILTER_* and `argument` its value (a path, a mach service name).
+
+        ```python
+        proc = p.processes.get_by_basename("trustd")
+        proc.sandbox_check("file-write-data", SANDBOX_FILTER_PATH, "/etc/passwd")  # False
+        proc.sandbox_check("mach-lookup", SANDBOX_FILTER_GLOBAL_NAME, "com.apple.cfprefsd.daemon")  # True
+        ```
         """
         args = [self.pid, operation, filter_type | SANDBOX_CHECK_NO_REPORT]
         if argument is not None:
@@ -1029,14 +1398,26 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return ret == 0
 
     async def rusage(self) -> rusage_info_v4:
-        """Return the process resource usage (cpu time, footprint, disk io, wakeups) as rusage_info_v4."""
+        """Return the process resource usage (cpu time, footprint, disk io, wakeups) as rusage_info_v4.
+
+        ```python
+        usage = p.processes.get_by_basename("Finder").rusage()
+        usage.ri_phys_footprint, usage.ri_user_time, usage.ri_system_time
+        ```
+        """
         async with self._client.safe_malloc(rusage_info_v4.SIZE) as buf:
             if await self._client.symbols.proc_pid_rusage(self.pid, RUSAGE_INFO_V4, buf):
                 await self._client.raise_errno_exception(f"proc_pid_rusage({self.pid}) failed")
             return await buf.parse(rusage_info_v4)
 
     async def jetsam_info(self) -> memorystatus_priority_entry_t:
-        """Return the process jetsam priority, memory limit (MB) and state."""
+        """Return the process jetsam priority, memory limit (MB) and state.
+
+        ```python
+        info = p.processes.get_by_basename("Finder").jetsam_info()
+        info.priority, info.limit, info.state
+        ```
+        """
         size = memorystatus_priority_entry_t.SIZE
         async with self._client.safe_malloc(size) as buf:
             if (
@@ -1048,7 +1429,12 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             return await buf.parse(memorystatus_priority_entry_t)
 
     async def cwd(self) -> str:
-        """Return the process current working directory."""
+        """Return the process current working directory.
+
+        ```python
+        p.processes.get_by_pid(1).cwd()  # '/'
+        ```
+        """
         size = proc_vnodepathinfo.SIZE
         async with self._client.safe_malloc(size) as buf:
             if await self._client.symbols.proc_pidinfo(self.pid, PROC_PIDVNODEPATHINFO, 0, buf, size) != size:
@@ -1056,7 +1442,12 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             return (await buf.parse(proc_vnodepathinfo)).pvi_cdir.vip_path
 
     async def children(self) -> list[Self]:
-        """Return the direct children of the process."""
+        """Return the direct children of the process.
+
+        ```python
+        p.processes.get_by_pid(1).children()  # [<Process PID:...>, ...]
+        ```
+        """
         n = (await self._client.symbols.proc_listpids(PROC_PPID_ONLY, self.pid, 0, 0)).c_int32
         async with self._client.safe_malloc(max(n, 1)) as buf:
             n = (await self._client.symbols.proc_listpids(PROC_PPID_ONLY, self.pid, buf, n)).c_int32
@@ -1066,7 +1457,12 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return [type(self)(self._client, pid) for pid in pids if pid]
 
     async def priority(self) -> int:
-        """Return the process scheduling priority (nice value)."""
+        """Return the process scheduling priority (nice value).
+
+        ```python
+        p.processes.get_by_pid(1).priority()  # 0
+        ```
+        """
         await self._client.set_errno(0)
         ret = (await self._client.symbols.getpriority(PRIO_PROCESS, self.pid)).c_int32
         if ret == -1 and await self._client.get_errno():
@@ -1074,34 +1470,71 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return ret
 
     async def set_priority(self, priority: int) -> None:
-        """Set the process scheduling priority (nice value)."""
+        """Set the process scheduling priority (nice value).
+
+        ```python
+        proc = p.processes.get_by_pid(pid)
+        proc.set_priority(10)
+        proc.priority()  # 10
+        ```
+        """
         if await self._client.symbols.setpriority(PRIO_PROCESS, self.pid, priority):
             await self._client.raise_errno_exception(f"setpriority({self.pid}, {priority}) failed")
 
     async def ppid(self) -> int:
-        """Return the parent process id."""
+        """Return the parent process id.
+
+        ```python
+        p.processes.get_by_basename("Finder").ppid()  # 1
+        ```
+        """
         return (await self._get_pbsd()).pbi_ppid
 
     async def uid(self) -> int:
-        """Return the process user id."""
+        """Return the process user id.
+
+        ```python
+        p.processes.get_by_pid(1).uid()  # 0
+        ```
+        """
         return (await self._get_pbsd()).pbi_uid
 
     async def gid(self) -> int:
-        """Return the process group id."""
+        """Return the process group id.
+
+        ```python
+        p.processes.get_by_pid(1).gid()  # 0
+        ```
+        """
         return (await self._get_pbsd()).pbi_gid
 
     async def ruid(self) -> int:
-        """Return the real user id."""
+        """Return the real user id.
+
+        ```python
+        p.processes.get_by_pid(1).ruid()  # 0
+        ```
+        """
         return (await self._get_pbsd()).pbi_ruid
 
     async def rgid(self) -> int:
-        """Return the real group id."""
+        """Return the real group id.
+
+        ```python
+        p.processes.get_by_pid(1).rgid()  # 0
+        ```
+        """
         return (await self._get_pbsd()).pbi_rgid
 
     _start_time: datetime | None = None
 
     async def start_time(self) -> datetime:
-        """Return the process start time."""
+        """Return the process start time.
+
+        ```python
+        p.processes.get_by_basename("Finder").start_time()  # datetime.datetime(...)
+        ```
+        """
         if self._start_time is None:
             if self._client.arch != ARCH_ARM64:
                 raise NotImplementedError("implemented only on ARCH_ARM64")
@@ -1113,24 +1546,51 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return self._start_time
 
     async def parent(self) -> Self:
-        """Return a Process wrapper for the parent pid."""
+        """Return a Process wrapper for the parent pid.
+
+        ```python
+        p.processes.get_by_basename("Finder").parent().pid  # 1
+        ```
+        """
         return type(self)(self._client, await type(self).ppid(self))
 
     async def environ(self) -> dict[str, str]:
-        """Return the process environment as a ``KEY -> VALUE`` mapping."""
+        """Return the process environment as a ``KEY -> VALUE`` mapping.
+
+        ```python
+        p.processes.get_by_basename("Finder").environ()["HOME"]  # '/Users/...'
+        ```
+        """
         entries = await (await (await type(self).vmu_proc_info(self)).objc_call("envVars")).py(list)
         return dict(entry.partition("=")[::2] for entry in entries)
 
     async def arguments(self) -> list[str]:
-        """Return the process argument list."""
+        """Return the process argument list (without the executable, argv[0]).
+
+        ```python
+        result = p.spawn(["/bin/sleep", "60"], stdin="", stdout=None, background=True)
+        p.processes.get_by_pid(result.pid).arguments()  # ['60']
+        ```
+        """
         return await (await (await type(self).vmu_proc_info(self)).objc_call("arguments")).py(list)
 
     async def raw_procargs2(self) -> bytes:
-        """Return the raw PROCARGS2 sysctl buffer."""
+        r"""Return the raw PROCARGS2 sysctl buffer.
+
+        ```python
+        p.processes.get_by_basename("Finder").raw_procargs2()[:4]  # b'\x01\x00\x00\x00', argc
+        ```
+        """
         return await self._client.sysctl.get(CTL.KERN, KERN.PROCARGS2, self.pid)
 
     async def procargs2(self) -> procargs2_t:
-        """Parse and return the PROCARGS2 buffer."""
+        """Parse and return the PROCARGS2 buffer.
+
+        ```python
+        args = p.processes.get_by_basename("Finder").procargs2()
+        args.argc, args.executable  # (1, '/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder')
+        ```
+        """
         return parse_procargs2(await type(self).raw_procargs2(self))
 
     def preferences(
@@ -1140,11 +1600,24 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
 
         With no ``application_id`` this is the process's own bundle-id domain - the
         ``standardUserDefaults`` domain. See ``ProcessPreferences``.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        proc.preferences().get_dict()  # the com.apple.finder domain, as a dict
+        proc.preferences("com.apple.dock").get_dict()
+        ```
         """
         return ProcessPreferences(self, application_id, any_user=any_user)
 
     async def get_regions(self) -> list[Region[DarwinSymbolT_co]]:
-        """Return the list of VM regions for the process."""
+        r"""Return the list of VM regions for the process.
+
+        ```python
+        region = p.processes.get_by_basename("Finder").get_regions()[0]
+        region.region_type, region.protection, region.protection_max  # ('__TEXT', 'r-x', 'r-x')
+        region.start.peek(4)  # b'\xcf\xfa\xed\xfe'
+        ```
+        """
         result: list[Region[DarwinSymbolT_co]] = []
 
         # remove the '()' wrapping the list:
@@ -1204,11 +1677,23 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return result
 
     async def regions(self) -> list[Region[DarwinSymbolT_co]]:
-        """Return the list of VM regions for the process."""
+        r"""Return the list of VM regions for the process.
+
+        ```python
+        region = p.processes.get_by_basename("Finder").regions()[0]
+        region.region_type, region.protection, region.protection_max  # ('__TEXT', 'r-x', 'r-x')
+        region.start.peek(4)  # b'\xcf\xfa\xed\xfe'
+        ```
+        """
         return await self.get_regions()
 
     async def cdhash(self) -> bytes:
-        """Return the code directory hash for the process."""
+        """Return the code directory hash for the process.
+
+        ```python
+        p.processes.get_by_basename("Finder").cdhash().hex()  # 40 hex digits
+        ```
+        """
         async with self._client.safe_malloc(CDHASH_SIZE) as cdhash:
             # by reversing online-auth-agent
             if await self._client.symbols.csops(self.pid, 5, cdhash, CDHASH_SIZE) != 0:
@@ -1216,11 +1701,26 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             return await cdhash.peek(CDHASH_SIZE)
 
     def get_process_symbol(self, address: int) -> ProcessSymbol[DarwinSymbolT_co]:
-        """Create a process symbol for the given address."""
+        """Create a process symbol for the given address.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        symbol = proc.get_process_symbol(proc.images()[0].address + 0x10)
+        symbol.peek(4)
+        ```
+        """
         return ProcessSymbol(address, self)
 
     async def vm_allocate(self, size: int) -> ProcessSymbol[DarwinSymbolT_co]:
-        """Allocate memory in the target task and return its address."""
+        r"""Allocate memory in the target task and return its address.
+
+        ```python
+        proc = p.processes.get_by_pid(pid)
+        buf = proc.vm_allocate(0x1000)
+        buf.poke(b"hello\x00")
+        buf.peek_str()  # 'hello'
+        ```
+        """
         async with self._client.safe_malloc(8) as out_address:
             if await self._client.symbols.vm_allocate(
                 await type(self).task(self), out_address, size, VM_FLAGS_ANYWHERE
@@ -1229,7 +1729,15 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             return self.get_process_symbol(await out_address.getindex(0))
 
     async def search(self, pattern: bytes) -> list[ProcessSymbol[DarwinSymbolT_co]]:
-        """Return every address `pattern` appears at in the readable memory of the process."""
+        """Return every address `pattern` appears at in the readable memory of the process.
+
+        ```python
+        proc = p.processes.get_by_pid(pid)
+        buf = proc.vm_allocate(0x1000)
+        buf.poke(b"rpcclient-needle")
+        proc.search(b"rpcclient-needle") == [buf]  # True
+        ```
+        """
         task = await type(self).task_read(self)
         self_task = await self._client.symbols.mach_task_self()
         result = []
@@ -1253,9 +1761,16 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return result
 
     async def dump_app(self, output_dir: str | PurePath, chunk_size: int = CHUNK_SIZE) -> None:
-        """
+        """Dump every Mach-O image of the app bundle into the local `output_dir`, decrypted.
+
         Based on:
         https://github.com/AloneMonkey/frida-ios-dump/blob/master/dump.js
+
+        ```python
+        p.load_framework("BackBoardServices")
+        proc = p.processes.launch("com.example.app")
+        proc.dump_app("~/dumps/example")
+        ```
         """
         for image in await type(self).app_images(self):
             relative_name = image.path.split(APP_SUFFIX, 1)[1]
@@ -1327,6 +1842,12 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
     ) -> AsyncGenerator[MachPortInfo]:
         """Enumerate this process's own mach ports, with rights, kobject type and exception handlers.
 
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        async for port in proc.get_mach_ports(resolve_kobjects=True):
+            print(hex(port.name), port.rights, port.kobject.type if port.kobject else None)
+        ```
+
         :param include_thread_info: also collect this task's thread ids.
         :param resolve_kobjects: resolve each port's kernel-object type (IKOT_*); one extra RPC per
             port, so it is off by default (``MachPortInfo.kobject`` stays ``None`` when disabled).
@@ -1337,7 +1858,14 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             yield port
 
     async def get_mach_port_cross_ref_info(self) -> list[MachPortCrossRefInfo]:
-        """Get all allocated mach ports and cross-refs to get the recv right owner"""
+        """Get all allocated mach ports and cross-refs to get the recv right owner
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        for ref in proc.get_mach_port_cross_ref_info():
+            print(hex(ref.name), ref.rights, ref.recv_right_pid, ref.recv_right_proc_name)
+        ```
+        """
         own_ports: list[MachPortInfo] = []
         cross_refs_info: dict[int, list[MachPortInfo]] = {}
         async for port in self._client.processes.get_mach_ports():
@@ -1361,7 +1889,13 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         ]
 
     async def get_memgraph_snapshot(self) -> bytes:
-        """Return a memory graph snapshot as plist bytes."""
+        """Return a memory graph snapshot as plist bytes.
+
+        ```python
+        snapshot = p.processes.get_by_pid(pid).get_memgraph_snapshot()
+        snapshot[:8]  # b'bplist00'
+        ```
+        """
         scanner = None
         try:
             # first attempt via new API
@@ -1403,14 +1937,26 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
     _self_process: Process[DarwinSymbolT_co] | None = None
 
     async def get_self(self) -> Process[DarwinSymbolT_co]:
-        """get self process"""
+        """get self process
+
+        ```python
+        proc = p.processes.get_self()
+        proc.pid == p.get_pid()  # True
+        ```
+        """
         if self._self_process is None:
             self._self_process = Process(self._client, await self._client.get_pid())
 
         return self._self_process
 
     async def get_by_pid(self, pid: int) -> Process[DarwinSymbolT_co]:
-        """get process object by pid"""
+        """get process object by pid
+
+        ```python
+        p.processes.get_by_pid(1).path()  # '/sbin/launchd'
+        p.processes.get_by_pid(99999999)  # raises ArgumentError
+        ```
+        """
         proc_list = await self.list()
         for p in proc_list:
             if p.pid == pid:
@@ -1418,7 +1964,12 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
         raise ArgumentError(f"failed to locate process with pid: {pid}")
 
     async def get_by_basename(self, name: str) -> Process[DarwinSymbolT_co]:
-        """get process object by basename"""
+        """get process object by basename
+
+        ```python
+        p.processes.get_by_basename("launchd").pid  # 1
+        ```
+        """
         proc_list = await self.list()
         for p in proc_list:
             if await type(p).basename(p) == name:
@@ -1426,7 +1977,12 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
         raise ArgumentError(f"failed to locate process with name: {name}")
 
     async def get_by_name(self, name: str) -> Process[DarwinSymbolT_co]:
-        """get process object by name"""
+        """get process object by name
+
+        ```python
+        p.processes.get_by_name("launchd").pid  # 1
+        ```
+        """
         proc_list = await self.list()
         for p in proc_list:
             if await type(p).name(p) == name:
@@ -1434,7 +1990,12 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
         raise ArgumentError(f"failed to locate process with name: {name}")
 
     async def grep(self, name: str) -> list[Process[DarwinSymbolT_co]]:
-        """get process list by basename filter"""
+        """get process list by basename filter
+
+        ```python
+        [proc.basename() for proc in p.processes.grep("Finder")]  # ['Finder']
+        ```
+        """
         result = []
         proc_list = await self.list()
         for p in proc_list:
@@ -1444,7 +2005,12 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
         return result
 
     async def get_processes_by_listening_port(self, port: int) -> list[Process[DarwinSymbolT_co]]:
-        """get a process object listening on the specified port"""
+        """get a process object listening on the specified port
+
+        ```python
+        [proc.basename() for proc in p.processes.get_processes_by_listening_port(5910)]  # ['rpcserver_macosx']
+        ```
+        """
         listening_processes = []
         for process in await self.list():
             try:
@@ -1460,7 +2026,13 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
         return listening_processes
 
     async def lsof(self) -> dict[int, list[Fd]]:
-        """get dictionary of pid to its opened fds"""
+        """get dictionary of pid to its opened fds
+
+        ```python
+        fds = p.processes.lsof()  # {pid: [FileFd(...), Ipv6TcpFd(...), ...], ...}
+        fds[p.get_pid()]
+        ```
+        """
         result = {}
         for process in await self.list():
             try:
@@ -1474,7 +2046,12 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
         return result
 
     async def fuser(self, path: str | PurePath) -> list[Process[DarwinSymbolT_co]]:
-        """get a list of all processes have an open hande to the specified path"""
+        """get a list of all processes have an open hande to the specified path
+
+        ```python
+        [proc.pid for proc in p.processes.fuser("/dev/null")]
+        ```
+        """
         result = []
         proc_list = await self.list()
         for process in proc_list:
@@ -1492,7 +2069,13 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
         return result
 
     async def list(self) -> list[Process[DarwinSymbolT_co]]:
-        """list all currently running processes"""
+        """list all currently running processes
+
+        ```python
+        processes = p.processes.list()
+        [proc.pid for proc in processes]
+        ```
+        """
         n = await self._client.symbols.proc_listallpids(0, 0)
         pid_buf_size = 4 * n
         async with self._client.safe_malloc(pid_buf_size) as pid_buf:
@@ -1506,7 +2089,12 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
             return result
 
     async def disable_watchdog(self) -> None:
-        """Continuously kill watchdogd to keep it disabled."""
+        """Continuously kill watchdogd to keep it disabled.
+
+        ```python
+        p.processes.disable_watchdog()  # never returns: kills watchdogd once a second until interrupted
+        ```
+        """
         while True:
             with contextlib.suppress(ArgumentError):
                 await (await self.get_by_basename("watchdogd")).kill(SIGKILL)
@@ -1517,6 +2105,11 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
         self, include_thread_info: bool = False, resolve_kobjects: bool = False
     ) -> AsyncGenerator[MachPortInfo]:
         """Enumerate all mach ports (heavily inspired by lsmp).
+
+        ```python
+        async for port in p.processes.get_mach_ports():
+            print(port.pid, port.proc_name, hex(port.name), port.rights)
+        ```
 
         :param include_thread_info: also collect each task's thread ids (costs extra RPCs per thread).
         :param resolve_kobjects: resolve every port's kernel-object type (IKOT_*, e.g. TASK_CONTROL /
@@ -1536,6 +2129,11 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
         Unlike :meth:`get_mach_ports` this reads only the target's own IPC space (no processor-set
         walk), so it needs privilege only to read that one task. See :meth:`get_mach_ports` for the
         meaning of ``include_thread_info`` / ``resolve_kobjects``.
+
+        ```python
+        async for port in p.processes.get_pid_mach_ports(1, resolve_kobjects=True):
+            print(hex(port.name), port.rights, port.kobject)
+        ```
         """
         mach_task_self = await self._client.symbols.mach_task_self()
         async with self._client.safe_malloc(8) as p_task:
