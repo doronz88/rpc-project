@@ -262,3 +262,11 @@ async def test_entitlements(client: DarwinClient, tmp_path: RemotePath[DarwinCli
     assert await client.fs.entitlements("/bin/ls") == {}
     with pytest.raises(BadReturnValueError):
         await client.fs.entitlements(tmp_path / "missing")
+
+
+@pytest.mark.darwin
+async def test_statfs(client: DarwinClient, tmp_path: RemotePath[DarwinClient]) -> None:
+    vfs = await client.fs.statfs(tmp_path)
+    assert vfs.f_blocks > 0
+    assert vfs.f_mntonname.startswith("/")
+    assert vfs.f_mntfromname
