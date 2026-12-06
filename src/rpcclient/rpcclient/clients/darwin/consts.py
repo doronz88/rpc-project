@@ -1174,3 +1174,20 @@ SF_DATALESS = 0x40000000  # file is dataless object
 
 # CoreSymbolication.h
 kCSNow = 0x8000000000000000
+
+# sandbox.h: the filter types of sandbox_check()
+SANDBOX_FILTER_NONE = 0
+SANDBOX_FILTER_PATH = 1
+SANDBOX_FILTER_GLOBAL_NAME = 2  # mach service name
+SANDBOX_CHECK_NO_REPORT = 0x40000000
+
+# copyfile.h
+COPYFILE_ALL = 0xF  # COPYFILE_METADATA | COPYFILE_DATA
+COPYFILE_RECURSIVE = 1 << 15
+COPYFILE_CLONE = 1 << 24  # clone when the filesystem can, copy otherwise
+
+# mach/vm_prot.h
+VM_PROT_NONE = 0
+VM_PROT_READ = 1
+VM_PROT_WRITE = 2
+VM_PROT_EXECUTE = 4

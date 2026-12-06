@@ -9,6 +9,7 @@ import pytest
 import pytest_asyncio
 
 from rpcclient.clients.darwin.client import DarwinClient
+from rpcclient.clients.darwin.consts import SANDBOX_FILTER_PATH
 from rpcclient.clients.darwin.structs import (
     PROX_FDTYPE_SOCKET,
     arm_thread_state64_t,
@@ -17,7 +18,6 @@ from rpcclient.clients.darwin.structs import (
     x86_thread_state64_t,
 )
 from rpcclient.clients.darwin.subsystems.processes import (
-    SANDBOX_FILTER_PATH,
     FileFd,
     Ipv4TcpFd,
     Process,

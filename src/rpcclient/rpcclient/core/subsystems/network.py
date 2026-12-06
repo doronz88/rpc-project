@@ -15,6 +15,7 @@ from rpcclient.core.structs.consts import (
     F_SETFL,
     MSG_NOSIGNAL,
     O_NONBLOCK,
+    SHUT_RDWR,
     SO_RCVBUF,
     SO_RCVTIMEO,
     SO_REUSEADDR,
@@ -37,7 +38,6 @@ Interface = namedtuple("Interface", "name address netmask broadcast")
 Hostentry = namedtuple("Hostentry", "name aliases addresses")
 Addrinfo = namedtuple("Addrinfo", "family socktype protocol address")
 
-SHUT_RDWR = 2
 EAI_NONAME = 8
 SOCKADDR_MAX = 128  # sizeof(struct sockaddr_storage)
 Address = tuple[str, int] | str | None

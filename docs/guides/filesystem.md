@@ -179,8 +179,6 @@ p.fs.removexattr(path, 'com.apple.quarantine')
 `chflags()` sets BSD file flags, with constants from `rpcclient.clients.darwin.consts`:
 
 ```python
-from rpcclient.clients.darwin.consts import UF_IMMUTABLE
-
 p.fs.chflags('/tmp/locked.txt', UF_IMMUTABLE)        # remove() now fails with RpcPermissionError
 p.fs.chflags('/tmp/locked.txt', 0)
 ```
@@ -204,8 +202,6 @@ vfs.f_mntonname, vfs.f_fstypename, vfs.f_bavail * vfs.f_bsize
 with its metadata, both without moving the data through your machine:
 
 ```python
-from rpcclient.clients.darwin.subsystems.fs import COPYFILE_ALL, COPYFILE_RECURSIVE
-
 p.fs.clonefile('/var/mobile/big.db', '/var/mobile/big.db.bak')
 p.fs.copyfile('/var/mobile/Documents', '/tmp/Documents', COPYFILE_ALL | COPYFILE_RECURSIVE)
 ```

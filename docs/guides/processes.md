@@ -93,8 +93,6 @@ profile included, so it does not mean the process is containerized. `sandbox_che
 sandbox allows an operation, optionally on a path or a Mach service name:
 
 ```python
-from rpcclient.clients.darwin.subsystems.processes import SANDBOX_FILTER_GLOBAL_NAME, SANDBOX_FILTER_PATH
-
 proc = p.processes.get_by_basename('trustd')
 proc.is_sandbox_enforced()                                                        # True
 proc.sandbox_check('file-write-data', SANDBOX_FILTER_PATH, '/etc/passwd')         # False
@@ -199,8 +197,6 @@ A `ProcessSymbol` cannot be called. To run code, use a client connected to that 
 ## Signals and waiting
 
 ```python
-from rpcclient.core.structs.consts import SIGKILL
-
 proc.kill()                      # SIGTERM by default
 proc.kill(SIGKILL)
 p.processes.kill(1234, SIGKILL)  # by pid

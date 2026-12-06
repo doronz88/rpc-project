@@ -1,6 +1,8 @@
 import dataclasses
 import logging
 import sys
+from enum import Enum
+from types import ModuleType
 from typing import Any
 
 import click
@@ -9,7 +11,12 @@ from IPython import get_ipython
 from traitlets.config import Config
 
 from rpcclient.client_manager import ClientManager, CoreClient
+from rpcclient.clients.darwin import consts as darwin_consts
+from rpcclient.clients.darwin.subsystems import hid, location, media
+from rpcclient.clients.ios.subsystems import accessibility
 from rpcclient.console.extensions.keybindings import get_keybindings
+from rpcclient.core.structs import consts as core_consts
+from rpcclient.core.subsystems import sysctl
 from rpcclient.exceptions import NoSuchClientError
 from rpcclient.registry import Registry, RegistryEvent
 from rpcclient.utils import prompt_selection, run_in_loop
@@ -29,6 +36,25 @@ def disable_loggers() -> None:
     logging.getLogger("urllib3.connectionpool").disabled = True
     logging.getLogger("rpcclient.event_dispatcher").disabled = True
     logging.getLogger("rpcclient.client_manager").disabled = True
+
+
+# Where the constants and enums that the APIs take as arguments live. A subsystem module gives its enums only.
+CONSTANT_MODULES = (core_consts, darwin_consts)
+ENUM_MODULES = (sysctl, hid, location, media, accessibility)
+
+
+def api_constants() -> dict[str, Any]:
+    """The constants and enums the APIs take as arguments, which the shell offers without an import."""
+    constants: dict[str, Any] = {}
+    for module in (*CONSTANT_MODULES, *ENUM_MODULES):
+        for name, value in vars(module).items():
+            # what the module defines itself: plain values have no `__module__`, classes and functions name theirs
+            defined_here = getattr(value, "__module__", module.__name__) == module.__name__
+            is_enum = isinstance(value, type) and issubclass(value, Enum)
+            wanted = is_enum if module in ENUM_MODULES else not isinstance(value, ModuleType)
+            if defined_here and wanted and not name.startswith("_"):
+                constants[name] = value
+    return constants
 
 
 @dataclasses.dataclass
@@ -152,7 +178,7 @@ class Console:
         if (startup_files is not None) and (len(startup_files) > 0):
             ipython_config.InteractiveShellApp.exec_files = startup_files
 
-        namespace = {"console": self, "mgr": self.mgr}
+        namespace = {**api_constants(), "console": self, "mgr": self.mgr}
         if additional_namespace is not None:
             namespace.update(additional_namespace)
 
@@ -256,6 +282,9 @@ class Console:
             HelpSnippet(key="mgr", description="Client manager: create | get | remove | clients | clear"),
             HelpSnippet(key="console", description="Console controller: switch"),
             HelpSnippet(key="p", description="Active client (e.g., await p.info(), await p.get_pid())"),
+            HelpSnippet(
+                key="consts", description="API constants are global: SIGKILL, O_RDONLY, SANDBOX_FILTER_PATH, ..."
+            ),
         ]
         for keybinding in get_keybindings(self):
             help_snippets.append(HelpSnippet(key=keybinding.key.upper(), description=keybinding.description))

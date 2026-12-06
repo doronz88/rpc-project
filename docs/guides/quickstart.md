@@ -65,6 +65,18 @@ You land in an IPython shell with three globals:
 `F1` shows help, `F2` shows active contexts, `F3` switches to the previous context, `F4` toggles
 auto-switch on creation.
 
+The constants and enums the APIs take as arguments are globals too, so the shell needs no import for
+them: everything in `rpcclient.core.structs.consts` (`O_RDONLY`, `SIGKILL`, `AF_INET6`, `LOCK_EX`, ...)
+and `rpcclient.clients.darwin.consts` (`SANDBOX_FILTER_PATH`, `COPYFILE_CLONE`, `VM_PROT_READ`,
+`UF_IMMUTABLE`, ...), and the enums of the subsystems (`CTL`, `KERN`, `TouchEventType`, ...):
+
+```python
+p.processes.get_by_basename("trustd").sandbox_check("file-read-data", SANDBOX_FILTER_PATH, "/etc/passwd")
+p.sysctl.get(CTL.KERN, KERN.OSTYPE)
+```
+
+A [script](scripting.md) imports them from those modules.
+
 ```text
 [Rpc-client]: mgr.create(hostname="127.0.0.1")
 Auto-switched to new client PID: 79669

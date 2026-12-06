@@ -28,6 +28,10 @@ from rpcclient.clients.darwin.consts import (
     MACH_PORT_TYPE_RECEIVE,
     MACH_PORT_TYPE_SEND,
     MACH_PORT_TYPE_SEND_ONCE,
+    SANDBOX_CHECK_NO_REPORT,
+    SANDBOX_FILTER_GLOBAL_NAME,  # noqa: F401  (was defined here)
+    SANDBOX_FILTER_NONE,
+    SANDBOX_FILTER_PATH,  # noqa: F401
     TASK_DYLD_INFO,
     TASK_FLAVOR_READ,
     TASK_VM_INFO,
@@ -131,10 +135,6 @@ _CS_BLOB_HEADER_SIZE = 8  # uint32 magic, uint32 length (big-endian, header incl
 PROC_PPID_ONLY = 6  # proc_listpids() type: only the children of the given pid
 PRIO_PROCESS = 0
 MEMORYSTATUS_CMD_GET_PRIORITY_LIST = 1
-SANDBOX_FILTER_NONE = 0
-SANDBOX_FILTER_PATH = 1
-SANDBOX_FILTER_GLOBAL_NAME = 2  # mach service name
-SANDBOX_CHECK_NO_REPORT = 0x40000000
 _IKOT_UNDISCLOSED = 0xFFFFFFFF  # mach_port_kernel_object sentinel for a port whose kobject isn't disclosed
 
 

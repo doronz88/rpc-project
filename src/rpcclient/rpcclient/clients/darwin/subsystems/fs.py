@@ -4,6 +4,11 @@ from typing import TYPE_CHECKING, Generic
 from bytestruct import Array
 
 from rpcclient.clients.darwin._types import DarwinSymbolT_co
+from rpcclient.clients.darwin.consts import (
+    COPYFILE_ALL,
+    COPYFILE_CLONE,  # noqa: F401  (was defined here)
+    COPYFILE_RECURSIVE,  # noqa: F401
+)
 from rpcclient.clients.darwin.structs import stat64, statfs64
 from rpcclient.core.subsystems.fs import Fs
 from rpcclient.exceptions import BadReturnValueError
@@ -18,9 +23,6 @@ kSecCSRequirementInformation = 1 << 2  # the flag that makes the signing informa
 MNT_NOWAIT = 2
 F_GETPROTECTIONCLASS = 63
 F_SETPROTECTIONCLASS = 64
-COPYFILE_ALL = 0xF  # COPYFILE_METADATA | COPYFILE_DATA
-COPYFILE_RECURSIVE = 1 << 15
-COPYFILE_CLONE = 1 << 24  # clone when the filesystem can, copy otherwise
 
 
 async def do_stat(client: "DarwinClient[DarwinSymbol]", stat_name: str, filename: "str | PurePath | int") -> stat64:
