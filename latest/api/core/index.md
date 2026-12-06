@@ -294,7 +294,8 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
         if ret.HasField("arm_registers"):
             d0 = ret.arm_registers.d0
             if return_float32:
-                return ctypes.c_float(d0).value
+                # a float is returned in s0: the low 32 bits of the register that d0 was decoded from
+                return struct.unpack("<f", struct.pack("<d", d0)[:4])[0]
             if return_float64:
                 return d0
             if return_raw:
@@ -1238,7 +1239,8 @@ async def call(
     if ret.HasField("arm_registers"):
         d0 = ret.arm_registers.d0
         if return_float32:
-            return ctypes.c_float(d0).value
+            # a float is returned in s0: the low 32 bits of the register that d0 was decoded from
+            return struct.unpack("<f", struct.pack("<d", d0)[:4])[0]
         if return_float64:
             return d0
         if return_raw:
@@ -2244,7 +2246,10 @@ class DirEntry(ClientBound[ClientT_co]):
             d_types = {S_IFLNK: DT_LNK, S_IFDIR: DT_DIR, S_IFREG: DT_REG}
             return self._entry.d_type == d_types[mode]
         else:
-            st_mode = (await self.stat(follow_symlinks=follow_symlinks)).st_mode
+            try:
+                st_mode = (await self.stat(follow_symlinks=follow_symlinks)).st_mode
+            except RpcFileNotFoundError:
+                return False  # a dangling symlink, as in os.DirEntry
             if not st_mode:
                 await self._client.raise_errno_exception(f"failed to stat(): {self.path}")
             return (st_mode & S_IFMT) == mode
@@ -3216,6 +3221,28 @@ class RemotePath(PurePosixPath, ClientBound[ClientT_co]):
         def _make_child(self, args) -> Self:
             return self.with_segments(self, *args)
 
+        # Before 3.12, pathlib builds every derived path with `_from_parsed_parts`, which skips `__init__`: the
+        # result has no client. Rebuild those through with_segments().
+        def _rebound(self, path: PurePosixPath) -> Self:
+            return self.with_segments(str(path))
+
+        @property
+        def parent(self) -> Self:
+            return self._rebound(PurePosixPath(str(self)).parent)
+
+        @property
+        def parents(self) -> "tuple[Self, ...]":  # pyright: ignore[reportIncompatibleMethodOverride]
+            return tuple(self._rebound(parent) for parent in PurePosixPath(str(self)).parents)
+
+        def with_name(self, name: str) -> Self:
+            return self._rebound(PurePosixPath(str(self)).with_name(name))
+
+        def with_suffix(self, suffix: str) -> Self:
+            return self._rebound(PurePosixPath(str(self)).with_suffix(suffix))
+
+        def relative_to(self, *other: "str | os.PathLike[str]") -> Self:  # pyright: ignore[reportIncompatibleMethodOverride]
+            return self._rebound(PurePosixPath(str(self)).relative_to(*other))
+
     def with_segments(self, *pathsegments: str | os.PathLike[str]) -> Self:
         """Build a path of the same type, bound to the same client (pathlib calls it for `/`, `.parent`, ...).
 
@@ -3279,7 +3306,7 @@ class RemotePath(PurePosixPath, ClientBound[ClientT_co]):
         p.fs.remote_path("/tmp/demo/hello.txt").is_dir()  # False
         ```
         """
-        return bool((await self.stat()).st_mode & S_IFDIR)
+        return ((await self.stat()).st_mode & S_IFMT) == S_IFDIR
 
     async def is_file(self) -> bool:
         """Return True if the path is a regular file.
@@ -3449,8 +3476,11 @@ class RemotePath(PurePosixPath, ClientBound[ClientT_co]):
         :param recursive:
         :param force:
         """
-        if await self.exists():
-            await self._client.fs.remove(self._path, recursive=recursive, force=force)
+        try:
+            await self._client.fs.lstat(self._path)  # not exists(): a dangling symlink is there to remove
+        except RpcFileNotFoundError:
+            return
+        await self._client.fs.remove(self._path, recursive=recursive, force=force)
 ````
 
 #### with_segments
@@ -3616,7 +3646,7 @@ async def is_dir(self) -> bool:
     p.fs.remote_path("/tmp/demo/hello.txt").is_dir()  # False
     ```
     """
-    return bool((await self.stat()).st_mode & S_IFDIR)
+    return ((await self.stat()).st_mode & S_IFMT) == S_IFDIR
 ````
 
 #### is_file
@@ -4072,8 +4102,11 @@ async def remove(self, recursive: bool = False, force: bool = False) -> None:
     :param recursive:
     :param force:
     """
-    if await self.exists():
-        await self._client.fs.remove(self._path, recursive=recursive, force=force)
+    try:
+        await self._client.fs.lstat(self._path)  # not exists(): a dangling symlink is there to remove
+    except RpcFileNotFoundError:
+        return
+    await self._client.fs.remove(self._path, recursive=recursive, force=force)
 ````
 
 ### RemoteTemporaryDir
@@ -4185,8 +4218,20 @@ class Fs(ClientBound[ClientT_co], abc.ABC):
             if stat.S_ISDIR(src_lstat.st_mode):
                 await self._cp_dir(src_file, dest_file, force)
             elif stat.S_ISLNK(src_lstat.st_mode):
-                symlink_full = await _do_path_op(src_file.readlink)
-                await _do_path_op(dest_file.symlink_to, symlink_full)
+                # exists() follows the link: only lstat sees a link that is already there
+                try:
+                    await _do_path_op(dest_file.lstat)
+                except (FileNotFoundError, RpcFileNotFoundError):
+                    pass
+                else:
+                    if not force:
+                        continue
+                    await _do_path_op(dest_file.unlink)
+                if isinstance(src_file, RemotePath):
+                    target = await self.readlink(src_file, absolute=False)
+                else:
+                    target = os.readlink(src_file)
+                await _do_path_op(dest_file.symlink_to, target)
             elif await _do_path_op(dest_file.exists) and not force:
                 pass
             else:
@@ -4247,7 +4292,7 @@ class Fs(ClientBound[ClientT_co], abc.ABC):
         p.fs.is_file("/tmp/demo")  # False
         ```
         """
-        return bool((await self.stat(path)).st_mode & S_IFREG)
+        return ((await self.stat(path)).st_mode & S_IFMT) == S_IFREG
 
     async def _chown(self, path: str | PurePath, uid: int, gid: int) -> None:
         """Change owner and group for a remote path."""
@@ -4294,20 +4339,26 @@ class Fs(ClientBound[ClientT_co], abc.ABC):
             await self._client.raise_errno_exception(f"failed to remove: {path}")
 
     async def remove(self, path: str | PurePath, recursive: bool = False, force: bool = False) -> None:
-        """Remove a file or directory tree on the remote filesystem.
+        """Remove a file or directory tree on the remote filesystem. Symbolic links are removed, never followed.
 
         ```python
         p.fs.remove("/tmp/demo/hello.txt")
         p.fs.remove("/tmp/demo/sub", recursive=True)
-        p.fs.remove("/tmp/demo/missing", force=True)  # no error
+        p.fs.remove("/tmp/demo/missing", recursive=True, force=True)  # no error
         ```
         """
-        if not recursive or await self.is_file(path):
-            await self._remove(path, force=force)
-            return
-
-        async for filename in self.find(path, topdown=False):
-            await self._remove(filename, force=force)
+        if recursive:
+            try:
+                is_dir = ((await self.lstat(path)).st_mode & S_IFMT) == S_IFDIR
+            except RpcFileNotFoundError:
+                if force:
+                    return
+                raise
+            if is_dir:
+                # symlinks are removed, never followed
+                for entry in await self.scandir(path):
+                    await self.remove(entry.path, recursive=await entry.is_dir(follow_symlinks=False), force=force)
+        await self._remove(path, force=force)
 
     async def rename(self, old: str | PurePath, new: str | PurePath) -> None:
         """Rename or move a path on the remote filesystem.
@@ -4719,7 +4770,7 @@ class Fs(ClientBound[ClientT_co], abc.ABC):
         topdown: bool = True,
         onerror: Callable[[Exception], object] | None = None,
     ) -> AsyncGenerator[tuple[str, list[str], list[str]]]:
-        """provides the same results as os.walk(top)
+        """provides the same results as os.walk(top): a symlink to a directory is listed, and not descended into
 
         ```python
         async for root, dirs, files in p.fs.walk("/tmp/demo/sub"):
@@ -4729,11 +4780,14 @@ class Fs(ClientBound[ClientT_co], abc.ABC):
         top = str(top)
         dirs = []
         files = []
+        links = set()
         try:
             for entry in await self.scandir(top):
                 try:
                     if await entry.is_dir():
                         dirs.append(entry.name)
+                        if await entry.is_symlink():
+                            links.add(entry.name)
                     else:
                         files.append(entry.name)
                 except Exception as e:
@@ -4749,6 +4803,8 @@ class Fs(ClientBound[ClientT_co], abc.ABC):
             yield top, dirs, files
 
         for d in dirs:
+            if d in links:
+                continue
             async for item in self.walk(posixpath.join(top, d), topdown=topdown, onerror=onerror):
                 yield item
 
@@ -4889,7 +4945,7 @@ async def is_file(self, path: str | PurePath) -> bool:
     p.fs.is_file("/tmp/demo")  # False
     ```
     """
-    return bool((await self.stat(path)).st_mode & S_IFREG)
+    return ((await self.stat(path)).st_mode & S_IFMT) == S_IFREG
 ````
 
 #### chown
@@ -4960,32 +5016,38 @@ async def chmod(self, path: str | PurePath, mode: int, recursive: bool = False) 
 remove(path: str | PurePath, recursive: bool = False, force: bool = False) -> None
 ```
 
-Remove a file or directory tree on the remote filesystem.
+Remove a file or directory tree on the remote filesystem. Symbolic links are removed, never followed.
 
 ```
 p.fs.remove("/tmp/demo/hello.txt")
 p.fs.remove("/tmp/demo/sub", recursive=True)
-p.fs.remove("/tmp/demo/missing", force=True)  # no error
+p.fs.remove("/tmp/demo/missing", recursive=True, force=True)  # no error
 ```
 
 Source code in `src/rpcclient/rpcclient/core/subsystems/fs.py`
 
 ````
 async def remove(self, path: str | PurePath, recursive: bool = False, force: bool = False) -> None:
-    """Remove a file or directory tree on the remote filesystem.
+    """Remove a file or directory tree on the remote filesystem. Symbolic links are removed, never followed.
 
     ```python
     p.fs.remove("/tmp/demo/hello.txt")
     p.fs.remove("/tmp/demo/sub", recursive=True)
-    p.fs.remove("/tmp/demo/missing", force=True)  # no error
+    p.fs.remove("/tmp/demo/missing", recursive=True, force=True)  # no error
     ```
     """
-    if not recursive or await self.is_file(path):
-        await self._remove(path, force=force)
-        return
-
-    async for filename in self.find(path, topdown=False):
-        await self._remove(filename, force=force)
+    if recursive:
+        try:
+            is_dir = ((await self.lstat(path)).st_mode & S_IFMT) == S_IFDIR
+        except RpcFileNotFoundError:
+            if force:
+                return
+            raise
+        if is_dir:
+            # symlinks are removed, never followed
+            for entry in await self.scandir(path):
+                await self.remove(entry.path, recursive=await entry.is_dir(follow_symlinks=False), force=force)
+    await self._remove(path, force=force)
 ````
 
 #### rename
@@ -5852,7 +5914,7 @@ async def find(self, top: str | PurePath, topdown: bool = True) -> AsyncGenerato
 walk(top: str | PurePath, topdown: bool = True, onerror: Callable[[Exception], object] | None = None) -> AsyncGenerator[tuple[str, list[str], list[str]]]
 ```
 
-provides the same results as os.walk(top)
+provides the same results as os.walk(top): a symlink to a directory is listed, and not descended into
 
 ```
 async for root, dirs, files in p.fs.walk("/tmp/demo/sub"):
@@ -5868,7 +5930,7 @@ async def walk(
     topdown: bool = True,
     onerror: Callable[[Exception], object] | None = None,
 ) -> AsyncGenerator[tuple[str, list[str], list[str]]]:
-    """provides the same results as os.walk(top)
+    """provides the same results as os.walk(top): a symlink to a directory is listed, and not descended into
 
     ```python
     async for root, dirs, files in p.fs.walk("/tmp/demo/sub"):
@@ -5878,11 +5940,14 @@ async def walk(
     top = str(top)
     dirs = []
     files = []
+    links = set()
     try:
         for entry in await self.scandir(top):
             try:
                 if await entry.is_dir():
                     dirs.append(entry.name)
+                    if await entry.is_symlink():
+                        links.add(entry.name)
                 else:
                     files.append(entry.name)
             except Exception as e:
@@ -5898,6 +5963,8 @@ async def walk(
         yield top, dirs, files
 
     for d in dirs:
+        if d in links:
+            continue
         async for item in self.walk(posixpath.join(top, d), topdown=topdown, onerror=onerror):
             yield item
 
@@ -7518,15 +7585,21 @@ class Processes(ClientBound[ClientT_co]):
             raise BadReturnValueError(f"kill({pid}, {sig}) failed ({await self._client.get_last_error()})")
 
     async def waitpid(self, pid: int, flags: int = 0) -> int:
-        """Wait for a remote process to change state and return status.
+        """Wait for a child of the server to change state and return its wait status, as waitpid(2) fills it.
 
-        Only children of the server can be waited for. `flags` takes the waitpid(2) options (1 is WNOHANG).
+        `flags` takes the waitpid(2) options (1 is WNOHANG, which gives 0 while the child is still running).
+
+        The server reaps the children of `spawn(..., background=True)` itself, so their status is normally lost:
+        once such a child has exited this raises `BadReturnValueError` (No child processes). A blocking call does
+        return when the child exits, by raising that error, unless it happens to collect the status before the
+        server does. The status of a foreground `spawn()` is the `error` of its result.
 
         ```python
         p.processes.waitpid(pid, 1)  # 0 while the child is still running
         ```
         """
-        async with self._client.safe_malloc(8) as stat_loc:
+        # zeroed: with WNOHANG nothing is written while the child is still running
+        async with self._client.safe_calloc(8) as stat_loc:
             err = (await self._client.symbols.waitpid(pid, stat_loc, flags)).c_int64
             if err == -1:
                 raise BadReturnValueError(f"waitpid(): returned {err} ({await self._client.get_last_error()})")
@@ -7567,9 +7640,11 @@ async def kill(self, pid: int, sig: int = SIGTERM) -> None:
 waitpid(pid: int, flags: int = 0) -> int
 ```
 
-Wait for a remote process to change state and return status.
+Wait for a child of the server to change state and return its wait status, as waitpid(2) fills it.
 
-Only children of the server can be waited for. `flags` takes the waitpid(2) options (1 is WNOHANG).
+`flags` takes the waitpid(2) options (1 is WNOHANG, which gives 0 while the child is still running).
+
+The server reaps the children of `spawn(..., background=True)` itself, so their status is normally lost: once such a child has exited this raises `BadReturnValueError` (No child processes). A blocking call does return when the child exits, by raising that error, unless it happens to collect the status before the server does. The status of a foreground `spawn()` is the `error` of its result.
 
 ```
 p.processes.waitpid(pid, 1)  # 0 while the child is still running
@@ -7579,15 +7654,21 @@ Source code in `src/rpcclient/rpcclient/core/subsystems/processes.py`
 
 ````
 async def waitpid(self, pid: int, flags: int = 0) -> int:
-    """Wait for a remote process to change state and return status.
+    """Wait for a child of the server to change state and return its wait status, as waitpid(2) fills it.
 
-    Only children of the server can be waited for. `flags` takes the waitpid(2) options (1 is WNOHANG).
+    `flags` takes the waitpid(2) options (1 is WNOHANG, which gives 0 while the child is still running).
+
+    The server reaps the children of `spawn(..., background=True)` itself, so their status is normally lost:
+    once such a child has exited this raises `BadReturnValueError` (No child processes). A blocking call does
+    return when the child exits, by raising that error, unless it happens to collect the status before the
+    server does. The status of a foreground `spawn()` is the `error` of its result.
 
     ```python
     p.processes.waitpid(pid, 1)  # 0 while the child is still running
     ```
     """
-    async with self._client.safe_malloc(8) as stat_loc:
+    # zeroed: with WNOHANG nothing is written while the child is still running
+    async with self._client.safe_calloc(8) as stat_loc:
         err = (await self._client.symbols.waitpid(pid, stat_loc, flags)).c_int64
         if err == -1:
             raise BadReturnValueError(f"waitpid(): returned {err} ({await self._client.get_last_error()})")
@@ -8917,14 +8998,15 @@ class Symbol(AbstractSymbol):
         """Call this symbol as a function pointer.
 
         Arguments may be ints (symbols included), floats, strings, bytes, enum members and paths. The result is a
-        symbol, unless `return_float64=True` (the function returns a double) or `return_raw=True` (get the return
-        registers: `x0`-`x7` and `d0`-`d7` on arm64). For a variadic function, pass the index of its first variadic
-        argument as `va_list_index`.
+        symbol, unless `return_float64=True` (the function returns a double), `return_float32=True` (a float) or
+        `return_raw=True` (get the return registers: `x0`-`x7` and `d0`-`d7` on arm64). For a variadic function, pass
+        the index of its first variadic argument as `va_list_index`.
 
         ```python
         p.symbols.strlen.call("hello")  # <DarwinSymbol: 0x5>
         p.symbols.strlen("hello")  # <DarwinSymbol: 0x5>
         p.symbols.sqrt(16.0, return_float64=True)  # 4.0
+        p.symbols.strtof("1.5", 0, return_float32=True)  # 1.5
         out = p.symbols.malloc(64)
         p.symbols.snprintf(out, 64, "%d-%s", 7, "x", va_list_index=3)
         out.peek_str()  # '7-x'
@@ -9146,12 +9228,13 @@ call(*args: RemoteCallArg, **kwargs) -> float | Self | Any
 
 Call this symbol as a function pointer.
 
-Arguments may be ints (symbols included), floats, strings, bytes, enum members and paths. The result is a symbol, unless `return_float64=True` (the function returns a double) or `return_raw=True` (get the return registers: `x0`-`x7` and `d0`-`d7` on arm64). For a variadic function, pass the index of its first variadic argument as `va_list_index`.
+Arguments may be ints (symbols included), floats, strings, bytes, enum members and paths. The result is a symbol, unless `return_float64=True` (the function returns a double), `return_float32=True` (a float) or `return_raw=True` (get the return registers: `x0`-`x7` and `d0`-`d7` on arm64). For a variadic function, pass the index of its first variadic argument as `va_list_index`.
 
 ```
 p.symbols.strlen.call("hello")  # <DarwinSymbol: 0x5>
 p.symbols.strlen("hello")  # <DarwinSymbol: 0x5>
 p.symbols.sqrt(16.0, return_float64=True)  # 4.0
+p.symbols.strtof("1.5", 0, return_float32=True)  # 1.5
 out = p.symbols.malloc(64)
 p.symbols.snprintf(out, 64, "%d-%s", 7, "x", va_list_index=3)
 out.peek_str()  # '7-x'
@@ -9164,14 +9247,15 @@ async def call(self, *args: "RemoteCallArg", **kwargs) -> "float | Self | Any":
     """Call this symbol as a function pointer.
 
     Arguments may be ints (symbols included), floats, strings, bytes, enum members and paths. The result is a
-    symbol, unless `return_float64=True` (the function returns a double) or `return_raw=True` (get the return
-    registers: `x0`-`x7` and `d0`-`d7` on arm64). For a variadic function, pass the index of its first variadic
-    argument as `va_list_index`.
+    symbol, unless `return_float64=True` (the function returns a double), `return_float32=True` (a float) or
+    `return_raw=True` (get the return registers: `x0`-`x7` and `d0`-`d7` on arm64). For a variadic function, pass
+    the index of its first variadic argument as `va_list_index`.
 
     ```python
     p.symbols.strlen.call("hello")  # <DarwinSymbol: 0x5>
     p.symbols.strlen("hello")  # <DarwinSymbol: 0x5>
     p.symbols.sqrt(16.0, return_float64=True)  # 4.0
+    p.symbols.strtof("1.5", 0, return_float32=True)  # 1.5
     out = p.symbols.malloc(64)
     p.symbols.snprintf(out, 64, "%d-%s", 7, "x", va_list_index=3)
     out.peek_str()  # '7-x'

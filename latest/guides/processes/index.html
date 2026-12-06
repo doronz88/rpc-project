@@ -1335,7 +1335,7 @@ are <code>None</code>:</p>
 <a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a><span class="n">proc</span><span class="o">.</span><span class="n">children</span><span class="p">()</span>          <span class="c1"># the direct children, as Process objects</span>
 <a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a><span class="n">proc</span><span class="o">.</span><span class="n">cwd</span><span class="p">()</span>               <span class="c1"># current working directory</span>
 <a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a><span class="n">proc</span><span class="o">.</span><span class="n">start_time</span><span class="p">()</span>        <span class="c1"># datetime (arm64 only)</span>
-<a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a><span class="n">proc</span><span class="o">.</span><span class="n">arguments</span><span class="p">()</span>         <span class="c1"># ['/sbin/launchd']</span>
+<a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a><span class="n">proc</span><span class="o">.</span><span class="n">arguments</span><span class="p">()</span>         <span class="c1"># [], the arguments after argv[0]; proc.procargs2().argv holds all of argv</span>
 <a id="__codelineno-5-13" name="__codelineno-5-13" href="#__codelineno-5-13"></a><span class="n">proc</span><span class="o">.</span><span class="n">environ</span><span class="p">()</span>           <span class="c1"># {'PATH': '...', ...}</span>
 <a id="__codelineno-5-14" name="__codelineno-5-14" href="#__codelineno-5-14"></a><span class="n">proc</span><span class="o">.</span><span class="n">cdhash</span><span class="p">()</span>            <span class="c1"># bytes</span>
 <a id="__codelineno-5-15" name="__codelineno-5-15" href="#__codelineno-5-15"></a><span class="n">proc</span><span class="o">.</span><span class="n">entitlements</span><span class="p">()</span>      <span class="c1"># dict of the entitlements the kernel holds for it; {} if it has none</span>
@@ -1383,6 +1383,10 @@ console, so <code>await</code> any calls inside it yourself:</p>
 <a id="__codelineno-10-7" name="__codelineno-10-7" href="#__codelineno-10-7"></a><span class="n">proc</span><span class="o">.</span><span class="n">backtraces</span><span class="p">()</span>                <span class="c1"># one Backtrace (with frames) per thread</span>
 </code></pre></div>
 <p><code>t.set_state(state)</code> writes a register state: change the fields of what <code>get_state()</code> returned and pass it back.</p>
+<p><code>threads()</code> returns control ports when <code>proc.task()</code> is obtainable and the process is not one of Apple's own
+binaries (<code>/bin/sleep</code>, the system apps of iOS). Otherwise the threads are read-only: <code>get_state()</code> works, but
+<code>set_state()</code> raises <code>BadReturnValueError</code>. The kernel does not allow setting the thread state of Apple's
+binaries: through a control port it would kill <code>rpcserver</code>'s worker instead of returning an error.</p>
 <h3 id="symbols-mach-ports-and-memory-graphs">Symbols, Mach ports and memory graphs<a class="headerlink" href="#symbols-mach-ports-and-memory-graphs" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="n">proc</span><span class="o">.</span><span class="n">get_symbol_address</span><span class="p">(</span><span class="s1">'malloc'</span><span class="p">,</span> <span class="s1">'libsystem_malloc.dylib'</span><span class="p">)</span>
 <a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a><span class="n">proc</span><span class="o">.</span><span class="n">get_symbol_image</span><span class="p">(</span><span class="s1">'malloc'</span><span class="p">)</span>  <span class="c1"># the Image that exports it</span>
@@ -1426,8 +1430,13 @@ other processes, <code>rpcserver</code> must run as root and carry the <code>tas
 <div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="n">proc</span><span class="o">.</span><span class="n">kill</span><span class="p">()</span>                      <span class="c1"># SIGTERM by default</span>
 <a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a><span class="n">proc</span><span class="o">.</span><span class="n">kill</span><span class="p">(</span><span class="n">SIGKILL</span><span class="p">)</span>
 <a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a><span class="n">p</span><span class="o">.</span><span class="n">processes</span><span class="o">.</span><span class="n">kill</span><span class="p">(</span><span class="mi">1234</span><span class="p">,</span> <span class="n">SIGKILL</span><span class="p">)</span>  <span class="c1"># by pid</span>
-<a id="__codelineno-14-4" name="__codelineno-14-4" href="#__codelineno-14-4"></a><span class="n">p</span><span class="o">.</span><span class="n">processes</span><span class="o">.</span><span class="n">waitpid</span><span class="p">(</span><span class="n">result</span><span class="o">.</span><span class="n">pid</span><span class="p">)</span>  <span class="c1"># exit status; only for children of rpcserver, such as spawned ones</span>
+<a id="__codelineno-14-4" name="__codelineno-14-4" href="#__codelineno-14-4"></a><span class="n">p</span><span class="o">.</span><span class="n">processes</span><span class="o">.</span><span class="n">waitpid</span><span class="p">(</span><span class="n">pid</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span>      <span class="c1"># WNOHANG: 0 while a child of rpcserver is still running</span>
 </code></pre></div>
+<p><code>waitpid()</code> only works on children of <code>rpcserver</code>, and <code>rpcserver</code> reaps the children of
+<code>p.spawn(..., background=True)</code> itself. Their exit status is therefore normally lost: once such a child has
+exited, <code>waitpid()</code> raises <code>BadReturnValueError</code> (No child processes). A blocking <code>waitpid(pid)</code> still
+returns when the child exits, by raising that error, unless it happens to collect the status before
+<code>rpcserver</code> does. To get one, spawn in the foreground: the wait status is the <code>error</code> of the result.</p>
 <p><code>proc.suspend()</code> freezes the whole process with <code>pid_suspend()</code> until <code>proc.resume()</code>. Unlike <code>SIGSTOP</code>, the
 parent is not notified. It needs <code>rpcserver</code> to run as root.</p>
 <p><code>p.processes.disable_watchdog()</code> kills <code>watchdogd</code> once a second in a loop that never returns.</p>

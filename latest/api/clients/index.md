@@ -410,12 +410,10 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
 
         async with self.safe_malloc(8) as p_error:
             await p_error.setindex(0, 0)
-            objc_data = await self._NSPropertyListSerialization.objc_call(
-                "dataWithPropertyList:format:options:error:",
-                symbol,
-                CFPropertyListFormat.kCFPropertyListBinaryFormat_v1_0,
-                0,
-                p_error,
+            # a Create function, so that the data is ours to release: the one NSPropertyListSerialization gives is
+            # autoreleased, and releasing that one crashes when its pool is drained
+            objc_data = await self.symbols.CFPropertyListCreateData(
+                kCFAllocatorDefault, symbol, CFPropertyListFormat.kCFPropertyListBinaryFormat_v1_0, 0, p_error
             )
             if await p_error.getindex(0) != 0:
                 raise CfSerializationError()
@@ -425,7 +423,7 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
         async with self.safe_malloc(count) as buf:
             await self.symbols.CFDataGetBytes(objc_data, 0, count, buf)
             result = plistlib.loads(await buf.peek(count))
-        await objc_data.objc_call("release")
+        await self.symbols.CFRelease(objc_data)
         return result
 
     async def cf(self, o: CfSerializable) -> DarwinSymbolT_co:
@@ -454,6 +452,7 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
                 0,
                 p_error,
             )
+            await self.symbols.CFRelease(plist_objc_bytes)
             if await p_error.getindex(0) != 0:
                 raise CfSerializationError()
             return result
@@ -510,17 +509,46 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
         """
         Test if a given symbol represents an objc object
 
+        Any value may be tested: it is read only if it is a malloc block or part of a loaded image. Classes, blocks
+        and tagged pointers are objects too, so an integer that happens to be a valid tagged pointer passes.
+
         ```python
+        p.is_objc_type(p.cf("hello"))  # True
+        p.is_objc_type(p.cf(5))  # True, a tagged pointer
         p.is_objc_type(p.symbols.malloc(8))  # False
         ```
 
         :param symbol:
         :return:
         """
-        class_info = await (await self.processes.get_self()).get_symbol_class_info(symbol)
-        if class_info == 0:
+        if symbol == 0:
             return False
-        return await (await class_info.objc_call("typeName")).py() == "ObjC"
+
+        if symbol & await self.symbols.objc_debug_taggedpointer_mask.getindex(0):
+            # the runtime does not dereference a tagged pointer: it looks its class up by the tag bits
+            class_ = await self.symbols.object_getClass(symbol)
+            if class_ == 0:
+                return False
+            return await (await self.symbols.class_getName(class_)).peek_str() != "__NSUnrecognizedTaggedPointer"
+
+        # The isa of an object leads to its class, then to the metaclass and then to the root metaclass, which is its
+        # own isa. Each of them is read only once it is known to be mapped, so that any value can be tested.
+        isa_mask = await self.symbols.objc_debug_isa_class_mask.getindex(0) & 0x7FFFFFFFFFF8
+        chain = [symbol]
+        async with self.safe_malloc(DL_INFO_SIZE) as info:
+            for depth in range(4):
+                current = chain[-1]
+                # dladdr() ignores the upper bits of an address, so they are checked here
+                if current % 8 or current >> 47:
+                    return False
+                if await self.symbols.malloc_size(current) < 16 and not await self.symbols.dladdr(current, info):
+                    return False
+                # a metaclass always has a super class; a root class has none, and without this check a pointer to
+                # an instance of one would pass for an object
+                if depth == 2 and await current.getindex(1) == 0:
+                    return False
+                chain.append(await current.getindex(0) & isa_mask)
+        return chain[4] == chain[3]
 
     async def rebind_symbols(self, populate_global_scope: bool = True) -> None:
         """Refresh `loaded_objc_classes`, the names of all Objective-C classes registered in the server process.
@@ -622,7 +650,7 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
 
     async def get_autorelease_pools(self) -> list[autorelease_pool.AutoreleasePool]:
         """
-        Get all autorelease pools currently in the thread.
+        Get all autorelease pools currently in the thread. The list is empty when no pool was pushed.
 
         ```python
         async with await p.create_autorelease_pool_ctx():
@@ -993,12 +1021,10 @@ async def decode_cf(self, symbol: int) -> CfSerializable:
 
     async with self.safe_malloc(8) as p_error:
         await p_error.setindex(0, 0)
-        objc_data = await self._NSPropertyListSerialization.objc_call(
-            "dataWithPropertyList:format:options:error:",
-            symbol,
-            CFPropertyListFormat.kCFPropertyListBinaryFormat_v1_0,
-            0,
-            p_error,
+        # a Create function, so that the data is ours to release: the one NSPropertyListSerialization gives is
+        # autoreleased, and releasing that one crashes when its pool is drained
+        objc_data = await self.symbols.CFPropertyListCreateData(
+            kCFAllocatorDefault, symbol, CFPropertyListFormat.kCFPropertyListBinaryFormat_v1_0, 0, p_error
         )
         if await p_error.getindex(0) != 0:
             raise CfSerializationError()
@@ -1008,7 +1034,7 @@ async def decode_cf(self, symbol: int) -> CfSerializable:
     async with self.safe_malloc(count) as buf:
         await self.symbols.CFDataGetBytes(objc_data, 0, count, buf)
         result = plistlib.loads(await buf.peek(count))
-    await objc_data.objc_call("release")
+    await self.symbols.CFRelease(objc_data)
     return result
 ````
 
@@ -1057,6 +1083,7 @@ async def cf(self, o: CfSerializable) -> DarwinSymbolT_co:
             0,
             p_error,
         )
+        await self.symbols.CFRelease(plist_objc_bytes)
         if await p_error.getindex(0) != 0:
             raise CfSerializationError()
         return result
@@ -1198,7 +1225,11 @@ is_objc_type(symbol: DarwinSymbol) -> bool
 
 Test if a given symbol represents an objc object
 
+Any value may be tested: it is read only if it is a malloc block or part of a loaded image. Classes, blocks and tagged pointers are objects too, so an integer that happens to be a valid tagged pointer passes.
+
 ```
+p.is_objc_type(p.cf("hello"))  # True
+p.is_objc_type(p.cf(5))  # True, a tagged pointer
 p.is_objc_type(p.symbols.malloc(8))  # False
 ```
 
@@ -1221,17 +1252,46 @@ async def is_objc_type(self, symbol: DarwinSymbol) -> bool:
     """
     Test if a given symbol represents an objc object
 
+    Any value may be tested: it is read only if it is a malloc block or part of a loaded image. Classes, blocks
+    and tagged pointers are objects too, so an integer that happens to be a valid tagged pointer passes.
+
     ```python
+    p.is_objc_type(p.cf("hello"))  # True
+    p.is_objc_type(p.cf(5))  # True, a tagged pointer
     p.is_objc_type(p.symbols.malloc(8))  # False
     ```
 
     :param symbol:
     :return:
     """
-    class_info = await (await self.processes.get_self()).get_symbol_class_info(symbol)
-    if class_info == 0:
+    if symbol == 0:
         return False
-    return await (await class_info.objc_call("typeName")).py() == "ObjC"
+
+    if symbol & await self.symbols.objc_debug_taggedpointer_mask.getindex(0):
+        # the runtime does not dereference a tagged pointer: it looks its class up by the tag bits
+        class_ = await self.symbols.object_getClass(symbol)
+        if class_ == 0:
+            return False
+        return await (await self.symbols.class_getName(class_)).peek_str() != "__NSUnrecognizedTaggedPointer"
+
+    # The isa of an object leads to its class, then to the metaclass and then to the root metaclass, which is its
+    # own isa. Each of them is read only once it is known to be mapped, so that any value can be tested.
+    isa_mask = await self.symbols.objc_debug_isa_class_mask.getindex(0) & 0x7FFFFFFFFFF8
+    chain = [symbol]
+    async with self.safe_malloc(DL_INFO_SIZE) as info:
+        for depth in range(4):
+            current = chain[-1]
+            # dladdr() ignores the upper bits of an address, so they are checked here
+            if current % 8 or current >> 47:
+                return False
+            if await self.symbols.malloc_size(current) < 16 and not await self.symbols.dladdr(current, info):
+                return False
+            # a metaclass always has a super class; a root class has none, and without this check a pointer to
+            # an instance of one would pass for an object
+            if depth == 2 and await current.getindex(1) == 0:
+                return False
+            chain.append(await current.getindex(0) & isa_mask)
+    return chain[4] == chain[3]
 ````
 
 #### rebind_symbols
@@ -1428,7 +1488,7 @@ async def create_autorelease_pool_ctx(self) -> autorelease_pool.AutorelesePoolCt
 get_autorelease_pools() -> list[autorelease_pool.AutoreleasePool]
 ```
 
-Get all autorelease pools currently in the thread.
+Get all autorelease pools currently in the thread. The list is empty when no pool was pushed.
 
 ```
 async with await p.create_autorelease_pool_ctx():
@@ -1447,7 +1507,7 @@ Source code in `src/rpcclient/rpcclient/clients/darwin/client.py`
 ````
 async def get_autorelease_pools(self) -> list[autorelease_pool.AutoreleasePool]:
     """
-    Get all autorelease pools currently in the thread.
+    Get all autorelease pools currently in the thread. The list is empty when no pool was pushed.
 
     ```python
     async with await p.create_autorelease_pool_ctx():
