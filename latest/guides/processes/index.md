@@ -82,8 +82,6 @@ proc.priority()          # nice value; change it with proc.set_priority(10)
 `is_sandbox_enforced()` tells whether the kernel enforces any sandbox profile on the process, a system profile included, so it does not mean the process is containerized. `sandbox_check()` asks whether the sandbox allows an operation, optionally on a path or a Mach service name:
 
 ```
-from rpcclient.clients.darwin.subsystems.processes import SANDBOX_FILTER_GLOBAL_NAME, SANDBOX_FILTER_PATH
-
 proc = p.processes.get_by_basename('trustd')
 proc.is_sandbox_enforced()                                                        # True
 proc.sandbox_check('file-write-data', SANDBOX_FILTER_PATH, '/etc/passwd')         # False
@@ -176,8 +174,6 @@ Reads use `task_read_for_pid()`, while writes and `vm_allocate()` use `task_for_
 ## Signals and waiting
 
 ```
-from rpcclient.core.structs.consts import SIGKILL
-
 proc.kill()                      # SIGTERM by default
 proc.kill(SIGKILL)
 p.processes.kill(1234, SIGKILL)  # by pid

@@ -28,8 +28,6 @@ p.network.gethostbyname("no-such-host.invalid")   # None
 `getaddrinfo(host, port=None, family=0, socktype=0)` is the IPv6-aware variant. It returns `Addrinfo(family, socktype, protocol, address)` tuples, where `address` is `(host, port)`, and `[]` if the name doesn't resolve:
 
 ```
-from rpcclient.core.structs.consts import SOCK_STREAM
-
 p.network.getaddrinfo("apple.com", 443, socktype=SOCK_STREAM)
 ```
 
@@ -94,7 +92,7 @@ async with await p.network.udp_socket("0.0.0.0", 5353) as sock:
 
 ```
 p.network.routes()             # Route(destination, gateway, netmask, flags, interface), IPv4
-p.network.routes(AF_INET6)     # AF_INET6 from rpcclient.core.structs.consts
+p.network.routes(AF_INET6)
 p.network.default_gateway()    # '192.168.1.1', or None without a default route
 p.network.arp_table()          # Neighbor(address, mac, interface); mac is None while unresolved
 p.network.interface_stats()    # InterfaceStats(name, index, flags, mtu, ipackets, ierrors, opackets, ...)
