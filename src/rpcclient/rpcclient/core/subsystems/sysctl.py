@@ -109,7 +109,13 @@ class Sysctl(ClientBound[ClientT_co]):
         self._client = client
 
     async def get(self, ctl: CTL, kern: KERN, arg: int | None = None, size: int = MAX_SIZE) -> bytes:
-        """call sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen) on remote"""
+        r"""call sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen) on remote
+
+        ```python
+        p.sysctl.get(CTL.KERN, KERN.OSTYPE)  # b'Darwin\x00'
+        p.sysctl.get(CTL.KERN, KERN.PROCARGS2, p.get_pid())  # the raw argc, argv and environment of the server
+        ```
+        """
         namelen = 2
 
         async with self._client.safe_malloc(4 * 3) as mib:
@@ -134,7 +140,17 @@ class Sysctl(ClientBound[ClientT_co]):
         oldenp: SymbolT_co,
         arg: int | None = None,
     ) -> None:
-        """call sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen) on remote"""
+        """call sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen) on remote
+
+        `newp` is always NULL, so despite its name this reads: the value lands in `oldp`, whose size is in `oldenp`.
+
+        ```python
+        async with p.safe_malloc(64) as value, p.safe_malloc(8) as size:
+            await size.setindex(0, 64)
+            await p.sysctl.set(CTL.KERN, KERN.OSTYPE, value, size)
+            print(await value.peek_str())  # Darwin
+        ```
+        """
         namelen = 2
 
         async with self._client.safe_malloc(4 * 3) as mib:
@@ -148,28 +164,58 @@ class Sysctl(ClientBound[ClientT_co]):
                 await self._client.raise_errno_exception("sysctl() failed")
 
     async def get_str_by_name(self, name: str) -> str:
-        """equivalent of: sysctl <name>"""
+        """equivalent of: sysctl <name>
+
+        ```python
+        p.sysctl.get_str_by_name("kern.ostype")  # 'Darwin'
+        ```
+        """
         return (await self.get_by_name(name)).strip(b"\x00").decode()
 
     async def get_int_by_name(self, name: str) -> int:
-        """equivalent of: sysctl <name>"""
+        """equivalent of: sysctl <name>
+
+        ```python
+        p.sysctl.get_int_by_name("hw.ncpu")  # 6
+        ```
+        """
         return struct.unpack("<I", await self.get_by_name(name))[0]
 
     async def set_int_by_name(self, name: str, value: int) -> None:
-        """equivalent of: sysctl <name> -w value"""
+        """equivalent of: sysctl <name> -w value
+
+        ```python
+        p.sysctl.set_int_by_name("kern.maxfilesperproc", 10240)
+        ```
+        """
         await self.set_by_name(name, struct.pack("<I", value))
 
     async def set_str_by_name(self, name: str, value: str) -> None:
-        """equivalent of: sysctl <name> -w value"""
+        """equivalent of: sysctl <name> -w value
+
+        ```python
+        p.sysctl.set_str_by_name("kern.hostname", "iPhone")
+        ```
+        """
         await self.set_by_name(name, value.encode() + b"\x00")
 
     async def set_by_name(self, name: str, value: bytes) -> None:
-        """equivalent of: sysctl <name> -w value"""
+        """equivalent of: sysctl <name> -w value
+
+        ```python
+        p.sysctl.set_by_name("kern.maxfilesperproc", (10240).to_bytes(4, "little"))
+        ```
+        """
         if await self._client.symbols.sysctlbyname(name, 0, 0, value, len(value)):
             await self._client.raise_errno_exception("sysctlbyname() failed")
 
     async def get_by_name(self, name: str, size=MAX_SIZE) -> bytes:
-        """equivalent of: sysctl <name>"""
+        r"""equivalent of: sysctl <name>
+
+        ```python
+        p.sysctl.get_by_name("kern.ostype")  # b'Darwin\x00'
+        ```
+        """
         oldval_len = size
         async with self._client.safe_malloc(8) as p_oldval_len:
             await p_oldval_len.setindex(0, oldval_len)

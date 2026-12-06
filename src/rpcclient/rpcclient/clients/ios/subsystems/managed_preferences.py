@@ -58,18 +58,35 @@ class ManagedProfile(_MCBase[DarwinSymbolT_co], Generic[DarwinSymbolT_co]):
     # -- managed preferences (per-domain) ------------------------------------
 
     def path(self, application_id: str) -> str:
-        """absolute path of the effective managed plist backing a given domain"""
+        """absolute path of the effective managed plist backing a given domain
+
+        ```python
+        p.preferences.managed.profile.path("com.apple.mobilesafari")
+        # '/Library/Managed Preferences/mobile/com.apple.mobilesafari.plist'
+        ```
+        """
         root = MANAGED_PREFERENCES_ROOT
         if self._user:
             root = f"{root}/{self._user}"
         return f"{root}/{application_id}.plist"
 
     def default_identifier(self, application_id: str) -> str:
-        """the profile identifier ``set`` / ``set_dict`` use for a given domain"""
+        """the profile identifier ``set`` / ``set_dict`` use for a given domain
+
+        ```python
+        p.preferences.managed.profile.default_identifier("com.apple.mobilesafari")
+        # 'com.rpcclient.managed.com.apple.mobilesafari'
+        ```
+        """
         return f"{DEFAULT_PROFILE_PREFIX}.{application_id}"
 
     async def get_dict(self, application_id: str) -> dict:
-        """read the effective managed domain (empty dict if nothing is managed)"""
+        """read the effective managed domain (empty dict if nothing is managed)
+
+        ```python
+        p.preferences.managed.profile.get_dict("com.apple.mobilesafari")  # {} when nothing is managed
+        ```
+        """
         try:
             buf = await self._client.fs.read_file(self.path(application_id))
         except RpcFileNotFoundError:
@@ -77,34 +94,66 @@ class ManagedProfile(_MCBase[DarwinSymbolT_co], Generic[DarwinSymbolT_co]):
         return plistlib.loads(buf) if buf else {}
 
     async def get_keys(self, application_id: str) -> list[str]:
-        """list the managed keys of a given domain"""
+        """list the managed keys of a given domain
+
+        ```python
+        p.preferences.managed.profile.get_keys("com.apple.mobilesafari")  # [] when nothing is managed
+        ```
+        """
         return list((await self.get_dict(application_id)).keys())
 
     async def get_value(self, key: str, application_id: str) -> CfSerializable:
-        """read a single managed value (None if the key isn't managed)"""
+        """read a single managed value (None if the key isn't managed)
+
+        ```python
+        p.preferences.managed.profile.get_value("HomePage", "com.apple.mobilesafari")  # None when not managed
+        ```
+        """
         return (await self.get_dict(application_id)).get(key)
 
     async def set(self, key: str, value: CfSerializable, application_id: str, *, identifier: str | None = None) -> str:
-        """force a single managed value (merged over the current view). returns the profile identifier"""
+        """force a single managed value (merged over the current view). returns the profile identifier
+
+        ```python
+        p.preferences.managed.profile.set("HomePage", "https://example.com", "com.apple.mobilesafari")
+        # 'com.rpcclient.managed.com.apple.mobilesafari'
+        ```
+        """
         forced = await self.get_dict(application_id)
         forced[key] = value
         return await self.set_dict(forced, application_id, identifier=identifier)
 
     async def set_dict(self, d: Mapping, application_id: str, *, identifier: str | None = None) -> str:
-        """force an entire managed domain by installing an MCX profile. returns the profile identifier"""
+        """force an entire managed domain by installing an MCX profile. returns the profile identifier
+
+        ```python
+        p.preferences.managed.profile.set_dict({"HomePage": "https://example.com"}, "com.apple.mobilesafari")
+        # 'com.rpcclient.managed.com.apple.mobilesafari'
+        ```
+        """
         identifier = identifier or self.default_identifier(application_id)
         profile = self._build_mcx_profile(application_id, dict(d), identifier)
         await self.install(plistlib.dumps(profile, fmt=plistlib.FMT_XML))
         return identifier
 
     async def clear(self, application_id: str, *, identifier: str | None = None) -> None:
-        """remove the managed profile backing a domain"""
+        """remove the managed profile backing a domain
+
+        ```python
+        p.preferences.managed.profile.clear("com.apple.mobilesafari")
+        ```
+        """
         await self.remove(identifier or self.default_identifier(application_id))
 
     # -- raw configuration profiles ------------------------------------------
 
     async def install(self, profile_data: bytes) -> None:
-        """install a full configuration profile via ``-[MCProfileConnection installProfileData:outError:]``"""
+        """install a full configuration profile via ``-[MCProfileConnection installProfileData:outError:]``
+
+        ```python
+        p.preferences.managed.profile.install(open("demo.mobileconfig", "rb").read())
+        ```
+        """
         connection = await self._shared_connection()
         data = await self._client.symbols.CFDataCreate(kCFAllocatorDefault, profile_data, len(profile_data))
         async with self._client.safe_malloc(8) as p_error:
@@ -113,12 +162,25 @@ class ManagedProfile(_MCBase[DarwinSymbolT_co], Generic[DarwinSymbolT_co]):
             await self._raise_on_mc_error(p_error, "installProfileData")
 
     async def remove(self, identifier: str) -> None:
-        """remove an installed profile via ``-[MCProfileConnection removeProfileWithIdentifier:]``"""
+        """remove an installed profile via ``-[MCProfileConnection removeProfileWithIdentifier:]``
+
+        ```python
+        p.preferences.managed.profile.remove("com.rpcclient.managed.com.apple.mobilesafari")
+        ```
+        """
         connection = await self._shared_connection()
         await connection.objc_call("removeProfileWithIdentifier:", await self._client.cf(identifier))
 
     async def is_installed(self, identifier: str) -> bool:
-        """query ``-[MCProfileConnection isProfileInstalledWithIdentifier:outError:]``"""
+        """query ``-[MCProfileConnection isProfileInstalledWithIdentifier:outError:]``
+
+        Raises BadReturnValueError when the calling process lacks the
+        ``com.apple.managedconfiguration.profiled.configurationprofiles`` ``Inspection`` entitlement.
+
+        ```python
+        p.preferences.managed.profile.is_installed("com.rpcclient.managed.com.apple.mobilesafari")
+        ```
+        """
         connection = await self._shared_connection()
         async with self._client.safe_malloc(8) as p_error:
             await p_error.setindex(0, 0)
@@ -129,7 +191,12 @@ class ManagedProfile(_MCBase[DarwinSymbolT_co], Generic[DarwinSymbolT_co]):
         return bool(result)
 
     async def get_data(self, identifier: str) -> bytes | None:
-        """raw plist of an installed profile (``-[MCProfileConnection installedProfileDataWithIdentifier:]``)"""
+        """raw plist of an installed profile (``-[MCProfileConnection installedProfileDataWithIdentifier:]``)
+
+        ```python
+        p.preferences.managed.profile.get_data("com.rpcclient.managed.com.apple.mobilesafari")  # None if not installed
+        ```
+        """
         connection = await self._shared_connection()
         data = await connection.objc_call("installedProfileDataWithIdentifier:", await self._client.cf(identifier))
         if not data:
@@ -144,6 +211,10 @@ class ManagedProfile(_MCBase[DarwinSymbolT_co], Generic[DarwinSymbolT_co]):
 
         Returns what the profile *declares* - not the effective merged value (that is ``get_dict``).
         Signed profiles are CMS-wrapped and won't parse.
+
+        ```python
+        p.preferences.managed.profile.get("com.rpcclient.managed.com.apple.mobilesafari")  # None when not installed
+        ```
         """
         data = await self.get_data(identifier)
         if not data:
@@ -184,17 +255,32 @@ class ManagedRestrictions(_MCBase[DarwinSymbolT_co], Generic[DarwinSymbolT_co]):
     """
 
     async def effective_bool(self, setting: str) -> bool:
-        """``-[MCProfileConnection effectiveBoolValueForSetting:]`` (merged default + restrictions)"""
+        """``-[MCProfileConnection effectiveBoolValueForSetting:]`` (merged default + restrictions)
+
+        ```python
+        p.preferences.managed.restricted.effective_bool("allowCamera")  # True
+        ```
+        """
         connection = await self._shared_connection()
         return bool(await connection.objc_call("effectiveBoolValueForSetting:", await self._client.cf(setting)))
 
     async def default_bool(self, setting: str) -> bool:
-        """built-in default (``-[MCProfileConnection defaultBoolValueForSetting:]``)"""
+        """built-in default (``-[MCProfileConnection defaultBoolValueForSetting:]``)
+
+        ```python
+        p.preferences.managed.restricted.default_bool("allowCamera")  # True
+        ```
+        """
         connection = await self._shared_connection()
         return bool(await connection.objc_call("defaultBoolValueForSetting:", await self._client.cf(setting)))
 
     async def effective_value(self, setting: str) -> CfSerializable:
-        """``-[MCProfileConnection effectiveValueForSetting:]`` for non-boolean settings"""
+        """``-[MCProfileConnection effectiveValueForSetting:]`` for non-boolean settings
+
+        ```python
+        p.preferences.managed.restricted.effective_value("maxInactivity")  # e.g. 300
+        ```
+        """
         connection = await self._shared_connection()
         result = await connection.objc_call("effectiveValueForSetting:", await self._client.cf(setting))
         if not result:
@@ -205,6 +291,10 @@ class ManagedRestrictions(_MCBase[DarwinSymbolT_co], Generic[DarwinSymbolT_co]):
         """the effective parameters dict (``-[MCProfileConnection effectiveParametersForBoolSetting:]``).
 
         Use this to discover the parameters shape, tweak it, and hand it back to ``set_parameters``.
+
+        ```python
+        p.preferences.managed.restricted.effective_parameters("allowCamera")  # {'value': True}
+        ```
         """
         connection = await self._shared_connection()
         result = await connection.objc_call("effectiveParametersForBoolSetting:", await self._client.cf(setting))
@@ -213,7 +303,12 @@ class ManagedRestrictions(_MCBase[DarwinSymbolT_co], Generic[DarwinSymbolT_co]):
         return await result.py(dict)
 
     async def default_parameters(self, setting: str) -> dict | None:
-        """the built-in default parameters dict (``-[MCProfileConnection defaultParametersForBoolSetting:]``)"""
+        """the built-in default parameters dict (``-[MCProfileConnection defaultParametersForBoolSetting:]``)
+
+        ```python
+        p.preferences.managed.restricted.default_parameters("allowCamera")  # {'value': True}
+        ```
+        """
         connection = await self._shared_connection()
         result = await connection.objc_call("defaultParametersForBoolSetting:", await self._client.cf(setting))
         if not result:
@@ -227,6 +322,15 @@ class ManagedRestrictions(_MCBase[DarwinSymbolT_co], Generic[DarwinSymbolT_co]):
         This is the bulk view (setting -> value); ``effective_parameters(setting)`` is the
         per-setting metadata for one key. There is no bulk-default equivalent - defaults are
         exposed per-setting only (``default_bool`` / ``default_parameters``).
+
+        The map is grouped by kind, each group mapping setting -> value: ``restrictedBool``,
+        ``restrictedValue``, ``intersection``, ``union`` and ``assignedObject``.
+
+        ```python
+        restrictions = p.preferences.managed.restricted.effective_restrictions()
+        restrictions["restrictedBool"]["allowCamera"]
+        restrictions["restrictedValue"]["maxInactivity"]
+        ```
         """
         connection = await self._shared_connection()
         result = await connection.objc_call("effectiveRestrictions")
@@ -235,7 +339,14 @@ class ManagedRestrictions(_MCBase[DarwinSymbolT_co], Generic[DarwinSymbolT_co]):
         return await result.py(dict)
 
     async def user_restrictions(self) -> dict:
-        """the whole user-set restrictions map (``-[MCProfileConnection userSettings]``)"""
+        """the whole user-set restrictions map (``-[MCProfileConnection userSettings]``)
+
+        Grouped by kind, like ``effective_restrictions``.
+
+        ```python
+        p.preferences.managed.restricted.user_restrictions()["restrictedBool"]  # {'allowCamera': {'value': True}, ...}
+        ```
+        """
         connection = await self._shared_connection()
         result = await connection.objc_call("userSettings")
         if not result:
@@ -248,6 +359,10 @@ class ManagedRestrictions(_MCBase[DarwinSymbolT_co], Generic[DarwinSymbolT_co]):
         No profile install. Protected settings may need the richer
         ``setBoolValue:ask:forSetting:configurationUUID:toSystem:user:credentialSet:`` variants,
         which are not wrapped here.
+
+        ```python
+        p.preferences.managed.restricted.set_bool("allowCamera", False)
+        ```
         """
         connection = await self._shared_connection()
         await connection.objc_call("setBoolValue:forSetting:", value, await self._client.cf(setting))
@@ -257,6 +372,13 @@ class ManagedRestrictions(_MCBase[DarwinSymbolT_co], Generic[DarwinSymbolT_co]):
 
         ``parameters`` is the same dict shape returned by ``default_parameters`` /
         ``effective_parameters`` - fetch one, modify it, pass it back.
+
+        ```python
+        restricted = p.preferences.managed.restricted
+        parameters = restricted.effective_parameters("allowCamera")
+        parameters["value"] = False
+        restricted.set_parameters("allowCamera", parameters)
+        ```
         """
         selector = "setParameters:forValueSetting:" if value_setting else "setParameters:forBoolSetting:"
         connection = await self._shared_connection()
@@ -267,6 +389,11 @@ class ManagedRestrictions(_MCBase[DarwinSymbolT_co], Generic[DarwinSymbolT_co]):
 
         ``restrictions`` maps restriction keys to values, e.g. ``{"allowDiagnosticSubmission": False}``.
         Reinstalling the same ``identifier`` replaces the set; remove with ``remove``.
+
+        ```python
+        p.preferences.managed.restricted.install({"allowDiagnosticSubmission": False})
+        # 'com.rpcclient.managed.restrictions'
+        ```
         """
         identifier = identifier or f"{DEFAULT_PROFILE_PREFIX}.restrictions"
         profile = self._build_restrictions_profile(dict(restrictions), identifier)
@@ -274,7 +401,12 @@ class ManagedRestrictions(_MCBase[DarwinSymbolT_co], Generic[DarwinSymbolT_co]):
         return identifier
 
     async def remove(self, *, identifier: str | None = None) -> None:
-        """remove the restrictions profile installed by ``install``"""
+        """remove the restrictions profile installed by ``install``
+
+        ```python
+        p.preferences.managed.restricted.remove()
+        ```
+        """
         await ManagedProfile(self._client).remove(identifier or f"{DEFAULT_PROFILE_PREFIX}.restrictions")
 
     def _build_restrictions_profile(self, restrictions: dict, identifier: str) -> dict:

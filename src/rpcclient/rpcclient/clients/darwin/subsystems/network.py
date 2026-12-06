@@ -89,7 +89,14 @@ class DarwinNetwork(Network["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSym
         return messages
 
     async def routes(self, family: int = AF_INET) -> list[Route]:
-        """Return the routing table for an address family. `netmask` is None for host routes."""
+        """Return the routing table for an address family. `netmask` is None for host routes.
+
+        ```python
+        for route in p.network.routes():
+            print(route.destination, route.gateway, route.netmask, route.interface)  # 0.0.0.0 192.168.64.1 0.0.0.0 en0
+        p.network.routes(AF_INET6)
+        ```
+        """
         names = {stats.index: stats.name for stats in await self.interface_stats()}
         routes = []
         for index, flags, addresses in await self._route_messages(family, NET_RT_DUMP, 0):
@@ -109,14 +116,25 @@ class DarwinNetwork(Network["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSym
         return routes
 
     async def default_gateway(self) -> str | None:
-        """Return the IPv4 default gateway, or None if there is no default route."""
+        """Return the IPv4 default gateway, or None if there is no default route.
+
+        ```python
+        p.network.default_gateway()  # '192.168.64.1'
+        ```
+        """
         for route in await self.routes():
             if route.flags & RTF_GATEWAY and route.destination == "0.0.0.0" and route.netmask == "0.0.0.0":
                 return route.gateway
         return None
 
     async def arp_table(self) -> list[Neighbor]:
-        """Return the IPv4 neighbours the target knows. `mac` is None for an unresolved entry."""
+        """Return the IPv4 neighbours the target knows. `mac` is None for an unresolved entry.
+
+        ```python
+        for neighbor in p.network.arp_table():
+            print(neighbor.address, neighbor.mac, neighbor.interface)
+        ```
+        """
         names = {stats.index: stats.name for stats in await self.interface_stats()}
         neighbors = []
         for _, _, addresses in await self._route_messages(AF_INET, NET_RT_FLAGS, RTF_LLINFO):
@@ -136,7 +154,13 @@ class DarwinNetwork(Network["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSym
         return neighbors
 
     async def interface_stats(self) -> list[InterfaceStats]:
-        """Return the MTU, flags and packet/byte counters of every interface."""
+        """Return the MTU, flags and packet/byte counters of every interface.
+
+        ```python
+        for stats in p.network.interface_stats():
+            print(stats.name, stats.mtu, stats.ibytes, stats.obytes)  # lo0 16384 23205313 23205313
+        ```
+        """
         results = []
         data = await self._route_sysctl(0, NET_RT_IFLIST2, 0)
         offset = 0
@@ -156,11 +180,21 @@ class DarwinNetwork(Network["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSym
         return results
 
     async def proxy_settings(self) -> dict:
-        """Get proxy settings"""
+        """Get proxy settings
+
+        ```python
+        p.network.proxy_settings()  # {'FTPPassive': 1, 'ExceptionsList': ['*.local', '169.254/16'], ...}
+        ```
+        """
         return await (await self._client.symbols.CFNetworkCopySystemProxySettings()).py(dict)
 
     async def set_http_proxy(self, ip: str, port: int) -> None:
-        """Set http proxy"""
+        """Set http proxy
+
+        ```python
+        p.network.set_http_proxy("192.168.1.10", 8080)
+        ```
+        """
         async with await self._client.preferences.sc.open(SYSTEM_CONFIGURATION_PLIST) as config:
             await config.set(
                 "Proxies",
@@ -178,13 +212,23 @@ class DarwinNetwork(Network["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSym
         await (await self._client.processes.get_by_basename("configd")).kill(SIGKILL)
 
     async def remove_http_proxy(self) -> None:
-        """Remove http proxy settings"""
+        """Remove http proxy settings
+
+        ```python
+        p.network.remove_http_proxy()
+        ```
+        """
         async with await self._client.preferences.sc.open(SYSTEM_CONFIGURATION_PLIST) as config:
             await config.remove("Proxies")
         await (await self._client.processes.get_by_basename("configd")).kill(SIGKILL)
 
     async def remove_certificate_pinning(self) -> None:
-        """Remove pinning rules from trustd"""
+        """Remove pinning rules from trustd
+
+        ```python
+        p.network.remove_certificate_pinning()
+        ```
+        """
         async with self._client.fs.remote_file(PINNING_RULED_DB) as local_db_file:
             # truncate pinning rules
             conn = sqlite3.connect(local_db_file)
@@ -200,7 +244,12 @@ class DarwinNetwork(Network["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSym
         await self.kill_trustd()
 
     async def restore_certificate_pinning(self) -> None:
-        """Restore pinning rules from trustd"""
+        """Restore pinning rules from trustd
+
+        ```python
+        p.network.restore_certificate_pinning()
+        ```
+        """
         if await self._client.fs.accessible(PINNING_RULED_DB):
             await self._client.fs.remove(PINNING_RULED_DB)
 
@@ -208,11 +257,21 @@ class DarwinNetwork(Network["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSym
         await self.kill_trustd()
 
     async def kill_trustd(self) -> None:
-        """Kill trustd processes"""
+        """Kill trustd processes
+
+        ```python
+        p.network.kill_trustd()
+        ```
+        """
         for process in await self._client.processes.list():
             if await type(process).basename(process) == "trustd":
                 await process.kill(SIGKILL)
 
     async def flush_dns(self) -> None:
-        """Flush DNS cache"""
+        """Flush DNS cache
+
+        ```python
+        p.network.flush_dns()
+        ```
+        """
         await (await self._client.processes.get_by_basename("mDNSResponder")).kill(SIGKILL)

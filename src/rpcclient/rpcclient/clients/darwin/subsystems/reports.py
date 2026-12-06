@@ -18,6 +18,14 @@ class Reports(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         self.crash_reports: CrashReports[DarwinSymbolT_co] = CrashReports(client, crash_reports_dir)
 
     async def get_logs(self, prefix: str = "") -> list[Path]:
+        """Return the paths of the `.log` files under `var/log` and `Library/Logs` of every root (see `p.roots()`),
+        optionally only those whose name starts with `prefix`.
+
+        ```python
+        p.reports.get_logs()
+        p.reports.get_logs("wifi")  # [PosixPath('/var/log/wifi.log')] on macOS
+        ```
+        """
         result = []
         sub_paths = ["var/log", "Library/Logs"]
         for sub_path in sub_paths:
@@ -36,5 +44,11 @@ class Reports(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return result
 
     async def system_log(self) -> str:
+        """Return the contents of `/var/log/system.log`.
+
+        ```python
+        print(p.reports.system_log())
+        ```
+        """
         async with await self._client.fs.open("/var/log/system.log", "r") as f:
             return (await f.read()).decode()

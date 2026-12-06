@@ -86,6 +86,12 @@ def is_local_domain(name: str) -> bool:
     """
     Tell whether a name is resolved via link-local multicast, as mDNSResponder's IsLocalDomain() defines it.
 
+    ```python
+    from rpcclient.clients.darwin.subsystems.dns import is_local_domain
+    is_local_domain("printer.local")  # True
+    is_local_domain("www.apple.com")  # False
+    ```
+
     :param name: domain name, with or without the trailing dot
     :return: True for names under "local.", "254.169.in-addr.arpa." and "{8,9,a,b}.e.f.ip6.arpa."
     """
@@ -134,6 +140,11 @@ def encode_rdata(rrtype: int, rdata: str | bytes | list[str]) -> bytes:
     """
     Encode record data into its wire format.
 
+    ```python
+    from rpcclient.clients.darwin.subsystems.dns import RECORD_TYPES, encode_rdata
+    encode_rdata(RECORD_TYPES["A"], "192.168.1.50").hex()  # 'c0a80132'
+    ```
+
     :param rrtype: record type number (see RECORD_TYPES)
     :param rdata: an IP address for A/AAAA, a domain name for CNAME/PTR/NS, a string or list of strings for TXT, or
         already-encoded bytes for any type
@@ -180,12 +191,24 @@ class DnsCacheRecord:
 
     @property
     def display_name(self) -> str:
-        """The owner name with mDNSResponder's escapes decoded."""
+        """The owner name with mDNSResponder's escapes decoded.
+
+        ```python
+        record = p.dns.cache().find("time.apple.com")[0]
+        record.display_name  # 'time.apple.com.'
+        ```
+        """
         return "<private>" if self.name is None else _unescape(self.name)
 
     @property
     def display_data(self) -> str:
-        """The record data with mDNSResponder's escapes decoded."""
+        """The record data with mDNSResponder's escapes decoded.
+
+        ```python
+        record = p.dns.cache().find("time.apple.com")[0]
+        record.display_data  # e.g. 'time.g.aaplimg.com.'
+        ```
+        """
         if self.negative:
             return "<no such record>"
         return "<private>" if self.rdata is None else _unescape(self.rdata)
@@ -212,6 +235,11 @@ class DnsCache:
     def find(self, name: str) -> list[DnsCacheRecord]:
         """
         Get the cached records of a name.
+
+        ```python
+        cache = p.dns.cache()
+        cache.find("apple.com")  # [DnsCacheRecord(name='apple.com.', ...), ...]
+        ```
 
         :param name: owner name; case-insensitive and the trailing dot is optional
         """
@@ -258,7 +286,13 @@ class DnsStateDump(str):
     _LOG_BOUNDARY = re.compile(r"^-+\s*(BEGIN|END) STATE LOG\s*-+")
 
     def sections(self) -> dict[str, str]:
-        """Get the dump's sections as {title: body}, e.g. "Cache", "Questions" or "DNS Services"."""
+        """Get the dump's sections as {title: body}, e.g. "Cache", "Questions" or "DNS Services".
+
+        ```python
+        dump = p.dns.state_dump()
+        dump.sections().keys()
+        ```
+        """
         sections: dict[str, list[str]] = {}
         body = None
         for line in self.splitlines():
@@ -273,6 +307,11 @@ class DnsStateDump(str):
     def section(self, title: str) -> str:
         """
         Get a section's body.
+
+        ```python
+        dump = p.dns.state_dump()
+        print(dump.section("DNS Services"))
+        ```
 
         :param title: section title, case-insensitive
         :raises KeyError: if there is no such section
@@ -299,6 +338,13 @@ class DnsRecord:
 
     @property
     def type_name(self) -> str:
+        """The record type's name (e.g. "A"), or its number as a string if it has no name in RECORD_TYPES.
+
+        ```python
+        record = p.dns.add("printer.local", "192.168.1.50")
+        record.type_name  # 'A'
+        ```
+        """
         return next((name for name, value in RECORD_TYPES.items() if value == self.type), str(self.type))
 
 
@@ -323,6 +369,12 @@ def _parse_cache_row(line: str) -> DnsCacheRecord | None:
 def parse_dns_cache(state_dump: str) -> DnsCache:
     """
     Parse the "Cache" section of an mDNSResponder state dump.
+
+    ```python
+    from rpcclient.clients.darwin.subsystems.dns import parse_dns_cache
+    cache = parse_dns_cache(p.dns.state_dump())  # what p.dns.cache() does
+    cache.records
+    ```
 
     :param state_dump: the dump, as returned by Dns.state_dump()
     """
@@ -364,6 +416,12 @@ class Dns(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
         Get mDNSResponder's full state dump, like `dns-sd -O`: its cache, questions, registered records, resolver
         configuration and more.
 
+        ```python
+        dump = p.dns.state_dump()
+        dump.sections().keys()
+        print(dump.section("DNS Services"))
+        ```
+
         :param keep_file: keep the file mDNSResponder writes the dump to, under /private/var/log/mDNSResponder
         :raises BadReturnValueError: if mDNSResponder refuses, e.g. because the state dump isn't enabled
         """
@@ -402,21 +460,46 @@ class Dns(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
 
         This does what Apple's mDNSResponder logging profile does: it sets EnableStateDump in mDNSResponder's managed
         preferences, then restarts mDNSResponder to apply it (see clear()). The setting persists across reboots.
+
+        ```python
+        p.dns.enable_state_dump()
+        cache = p.dns.cache()
+        ```
         """
         await self._set_state_dump_enabled(True)
 
     async def disable_state_dump(self) -> None:
-        """Undo enable_state_dump(), restarting mDNSResponder (see clear())."""
+        """Undo enable_state_dump(), restarting mDNSResponder (see clear()).
+
+        ```python
+        p.dns.disable_state_dump()
+        ```
+        """
         await self._set_state_dump_enabled(False)
 
     async def cache(self) -> DnsCache:
-        """Get the records in mDNSResponder's DNS cache, with their remaining TTL, interface, data and DNSSEC status."""
+        """Get the records in mDNSResponder's DNS cache, with their remaining TTL, interface, data and DNSSEC status.
+
+        ```python
+        cache = p.dns.cache()
+        cache                        # prints as a table
+        cache.find("apple.com")      # the records of one name
+        for record in cache.records:
+            print(record.name, record.type, record.ttl, record.rdata)
+        ```
+        """
         return parse_dns_cache(await self.state_dump())
 
     def records(self, name: str | None = None) -> list[DnsRecord]:
         """
         Get the records injected by add()/update() that are still registered. They aren't part of cache(), which only
         holds what mDNSResponder learned from the network.
+
+        ```python
+        p.dns.add("printer.local", "192.168.1.50")
+        p.dns.records()  # [DnsRecord(name='printer.local', type=1, ...)]
+        p.dns.records("printer.local")
+        ```
 
         :param name: only get the records of this name
         """
@@ -439,6 +522,12 @@ class Dns(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
 
         A name can have several records of the same type. They stay registered until they're removed, or until
         mDNSResponder or rpcserver exits.
+
+        ```python
+        record = p.dns.add("printer.local", "192.168.1.50")          # A
+        p.dns.add("printer.local", "fe80::1", rrtype="AAAA", ttl=60)
+        p.dns.add("_http._tcp.example.com", ["path=/"], rrtype="TXT")
+        ```
 
         :param name: owner name (e.g. "test.local")
         :param rdata: record data, see encode_rdata()
@@ -483,6 +572,11 @@ class Dns(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
         """
         Make rdata the only record injected for a name and type: replace the records add()/update() injected for them,
         or inject it if there are none. See add() for the parameters.
+
+        ```python
+        p.dns.add("printer.local", "192.168.1.50")
+        p.dns.update("printer.local", "192.168.1.51")  # replace the A record
+        ```
         """
         rrtype = _record_type(rrtype)
         existing = [record for record in self.records(name) if record.type == rrtype]
@@ -504,6 +598,11 @@ class Dns(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
         """
         Remove a record injected by add()/update().
 
+        ```python
+        record = p.dns.add("printer.local", "192.168.1.50")
+        p.dns.remove(record)
+        ```
+
         :raises ArgumentError: if the record isn't registered (anymore)
         """
         # its DNSRecordRef is freed once removed, and must never reach dns_sd again
@@ -514,7 +613,12 @@ class Dns(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
         self._records.remove(record)
 
     async def remove_all(self) -> None:
-        """Remove every record injected by add()/update(), leaving the cache as is."""
+        """Remove every record injected by add()/update(), leaving the cache as is.
+
+        ```python
+        p.dns.remove_all()
+        ```
+        """
         if self._connection is not None:
             # mDNSResponder drops a connection's records along with it
             await self._client.symbols.DNSServiceRefDeallocate(self._connection)
@@ -528,6 +632,10 @@ class Dns(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
 
         Flushing the cache requires rpcserver to be signed with the com.apple.private.mDNSResponder.record-cache.flush
         entitlement. Records referenced by an active question are re-resolved right away, so they may reappear.
+
+        ```python
+        p.dns.delete("example.com")
+        ```
 
         :param name: owner name (e.g. "www.apple.com")
         :raises BadReturnValueError: if records no active question references are still cached afterwards
@@ -546,6 +654,10 @@ class Dns(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
         """
         Empty mDNSResponder's whole cache by restarting it, like network.flush_dns(). This removes the records injected
         by add()/update() too. Multicast (Bonjour) records are relearned right away, so the cache doesn't stay empty.
+
+        ```python
+        p.dns.clear()
+        ```
         """
         await self._client.network.flush_dns()
         await self.remove_all()

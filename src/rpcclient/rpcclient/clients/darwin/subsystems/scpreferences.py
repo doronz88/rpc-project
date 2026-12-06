@@ -43,7 +43,13 @@ class SCPreference(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSy
         self._preferences_id: str = preferences_id
 
     async def keys(self) -> list[str]:
-        """wrapper for SCPreferencesCopyKeyList"""
+        """wrapper for SCPreferencesCopyKeyList
+
+        ```python
+        pref = p.preferences.sc.open("preferences.plist")
+        pref.keys()  # e.g. ['Sets', 'CurrentSet', 'NetworkServices', ...]
+        ```
+        """
         return await (await self._client.symbols.SCPreferencesCopyKeyList(self._ref)).py(list)
 
     async def _set(self, key: str, value) -> None:
@@ -56,12 +62,24 @@ class SCPreference(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSy
             raise RpcClientException(f"SCPreferencesSetValue failed to set: {key}")
 
     async def set(self, key: str, value) -> None:
-        """set key:value and commit the change"""
+        """set key:value and commit the change
+
+        ```python
+        pref = p.preferences.sc.open("/Library/Preferences/Logging/com.apple.system.logging.plist")
+        pref.set("Enable-Private-Data", True)
+        ```
+        """
         await self._set(key, value)
         await self._commit()
 
     async def set_dict(self, d: Mapping) -> None:
-        """set the entire preference dictionary (clear if already exists) and commit the change"""
+        """set the entire preference dictionary (clear if already exists) and commit the change
+
+        ```python
+        pref = p.preferences.sc.open("/Library/Preferences/Logging/com.apple.system.logging.plist")
+        pref.set_dict({"Enable-Logging": True, "Enable-Private-Data": True})
+        ```
+        """
         await self._clear()
         await self._update_dict(d)
         await self._commit()
@@ -72,7 +90,13 @@ class SCPreference(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSy
             await self._set(k, v)
 
     async def update_dict(self, d: Mapping) -> None:
-        """update preference dictionary and commit"""
+        """update preference dictionary and commit
+
+        ```python
+        pref = p.preferences.sc.open("/Library/Preferences/Logging/com.apple.system.logging.plist")
+        pref.update_dict({"Enable-Private-Data": True})
+        ```
+        """
         await self._update_dict(d)
         await self._commit()
 
@@ -82,23 +106,47 @@ class SCPreference(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSy
             raise RpcClientException(f"SCPreferencesRemoveValue failed to remove: {key}")
 
     async def remove(self, key: str) -> None:
-        """remove given key and commit"""
+        """remove given key and commit
+
+        ```python
+        pref = p.preferences.sc.open("/Library/Preferences/Logging/com.apple.system.logging.plist")
+        pref.remove("Enable-Private-Data")
+        ```
+        """
         await self._remove(key)
         await self._commit()
 
     async def get(self, key: str) -> CfSerializable:
-        """wrapper for SCPreferencesGetValue"""
+        """wrapper for SCPreferencesGetValue
+
+        ```python
+        pref = p.preferences.sc.open("preferences.plist")
+        pref.get("Model")  # e.g. 'Mac16,11'
+        ```
+        """
         return await (await self._client.symbols.SCPreferencesGetValue(self._ref, await self._client.cf(key))).py()
 
     async def get_dict(self) -> dict:
-        """get a dictionary representation"""
+        """get a dictionary representation
+
+        ```python
+        pref = p.preferences.sc.open("preferences.plist")
+        pref.get_dict()["CurrentSet"]  # '/Sets/<UUID>'
+        ```
+        """
         result = {}
         for k in await type(self).keys(self):
             result[k] = await self.get(k)
         return result
 
     async def interactive(self: "SCPreference[DarwinSymbol]") -> None:
-        """open an interactive IPython shell for viewing and editing"""
+        """open an interactive IPython shell for viewing and editing
+
+        ```python
+        pref = p.preferences.sc.open("/Library/Preferences/Logging/com.apple.system.logging.plist")
+        pref.interactive()
+        ```
+        """
         plist = await Plist.create(self)
         IPython.embed(  # pyright: ignore[reportAttributeAccessIssue]
             header=highlight(SHELL_USAGE, lexers.PythonLexer(), formatters.TerminalTrueColorFormatter(style="native")),
@@ -113,7 +161,13 @@ class SCPreference(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSy
             await self._remove(k)
 
     async def clear(self) -> None:
-        """clear dictionary and commit"""
+        """clear dictionary and commit
+
+        ```python
+        pref = p.preferences.sc.open("/Library/Preferences/Logging/com.apple.system.logging.plist")
+        pref.clear()
+        ```
+        """
         await self._clear()
         await self._commit()
 
@@ -138,9 +192,28 @@ class Plist(UserDict, Generic[DarwinSymbolT_co]):
 
     @staticmethod
     async def create(preference: SCPreference[DarwinSymbolT_co]) -> "Plist[DarwinSymbolT_co]":
+        """Load a preference into a dictionary that can be edited locally and written back with commit().
+
+        ```python
+        from rpcclient.clients.darwin.subsystems.scpreferences import Plist
+        pref = p.preferences.sc.open("preferences.plist")
+        d = Plist.create(pref)
+        d["Model"]  # e.g. 'Mac16,11'
+        ```
+        """
         return Plist(preference, _dict=await preference.get_dict())
 
     async def commit(self) -> None:
+        """Replace the whole preference with the dictionary's current contents.
+
+        ```python
+        from rpcclient.clients.darwin.subsystems.scpreferences import Plist
+        pref = p.preferences.sc.open("/Library/Preferences/Logging/com.apple.system.logging.plist")
+        d = Plist.create(pref)
+        d["Enable-Private-Data"] = True
+        d.commit()
+        ```
+        """
         await self._preference.set_dict(self)
 
 
@@ -157,7 +230,13 @@ class SCPreferences(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
         self._client = client
 
     async def open(self, preferences_id: str) -> SCPreference[DarwinSymbolT_co]:
-        """get an SCPreference from a given preferences_id"""
+        """get an SCPreference from a given preferences_id
+
+        ```python
+        async with await p.preferences.sc.open("preferences.plist") as pref:
+            print(await pref.get("Model"))
+        ```
+        """
         ref = await self._client.symbols.SCPreferencesCreate(
             0, await self._client.cf("rpcserver"), await self._client.cf(preferences_id)
         )
@@ -166,11 +245,21 @@ class SCPreferences(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
         return SCPreference(self._client, preferences_id, ref)
 
     async def get_keys(self, preferences_id: str) -> list[str]:
-        """get all keys from given preferences_id"""
+        """get all keys from given preferences_id
+
+        ```python
+        p.preferences.sc.get_keys("preferences.plist")  # e.g. ['Sets', 'CurrentSet', 'NetworkServices', ...]
+        ```
+        """
         async with await self.open(preferences_id) as o:
             return await type(o).keys(o)
 
     async def get_dict(self, preferences_id: str) -> dict:
-        """get dict from given preferences_id"""
+        """get dict from given preferences_id
+
+        ```python
+        p.preferences.sc.get_dict("NetworkInterfaces.plist")["Interfaces"]  # a dictionary per network interface
+        ```
+        """
         async with await self.open(preferences_id) as o:
             return await o.get_dict()

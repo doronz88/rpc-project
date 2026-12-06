@@ -334,9 +334,24 @@ class WebDavServer:
 
     @property
     def url(self) -> str:
+        """The URL the server is reachable at.
+
+        ```python
+        server = p.webdav.serve("/tmp/demo")
+        server.url  # 'http://127.0.0.1:58705/'
+        server.stop()
+        ```
+        """
         return f"http://{self.host}:{self.port}/"
 
     async def stop(self) -> None:
+        """Stop the server and wait for it to exit.
+
+        ```python
+        server = p.webdav.serve("/tmp/demo")
+        server.stop()
+        ```
+        """
         self._server.should_exit = True
         await self._task
 
@@ -349,6 +364,12 @@ class WebDav(ClientBound[ClientT_co]):
 
     async def serve(self, path: str, *, host: str = "127.0.0.1", port: int = 0, readonly: bool = False) -> WebDavServer:
         """Start a WebDAV server exposing the remote ``path``.
+
+        ```python
+        server = p.webdav.serve("/tmp/demo", readonly=True)
+        server.url  # 'http://127.0.0.1:58705/', the port is a free one
+        server.stop()
+        ```
 
         :param path: remote directory to serve.
         :param host: local interface to bind (default: loopback).

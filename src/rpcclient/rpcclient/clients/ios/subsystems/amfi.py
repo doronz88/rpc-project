@@ -21,7 +21,12 @@ class Amfi(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]
         self._client.load_framework_lazy("AppleMobileFileIntegrity")
 
     async def set_developer_mode_status(self, enabled: bool) -> None:
-        """Enable or disable Developer Mode via the AMFI XPC service."""
+        """Enable or disable Developer Mode via the AMFI XPC service.
+
+        ```python
+        p.amfi.set_developer_mode_status(True)
+        ```
+        """
         cfreply = assert_cast(
             dict,
             await self._client.xpc.send_message_using_cf_serialization(
@@ -33,5 +38,10 @@ class Amfi(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]
             raise RpcSetDeveloperModeError()
 
     async def developer_mode_status(self) -> bool:
-        """Return True if Developer Mode is enabled."""
+        """Return True if Developer Mode is enabled.
+
+        ```python
+        p.amfi.developer_mode_status()
+        ```
+        """
         return bool(await self._client.symbols.amfi_developer_mode_status())

@@ -15,6 +15,7 @@ from rpcclient.core.structs.consts import (
     F_SETFL,
     MSG_NOSIGNAL,
     O_NONBLOCK,
+    SHUT_RDWR,
     SO_RCVBUF,
     SO_RCVTIMEO,
     SO_REUSEADDR,
@@ -37,7 +38,6 @@ Interface = namedtuple("Interface", "name address netmask broadcast")
 Hostentry = namedtuple("Hostentry", "name aliases addresses")
 Addrinfo = namedtuple("Addrinfo", "family socktype protocol address")
 
-SHUT_RDWR = 2
 EAI_NONAME = 8
 SOCKADDR_MAX = 128  # sizeof(struct sockaddr_storage)
 Address = tuple[str, int] | str | None
@@ -88,8 +88,13 @@ class Socket(Allocated[ClientT_co]):
             raise BadReturnValueError(f"failed to close fd: {fd}")
 
     async def send(self, buf: bytes | Symbol, size: int | None = None, flags: int = 0) -> int:
-        """
+        r"""
         Send bytes from buf on the remote socket fd.
+
+        ```python
+        sock = p.network.tcp_connect("127.0.0.1", 8080)
+        sock.send(b"GET / HTTP/1.0\r\n\r\n")  # 18
+        ```
 
         :param buf: buffer to send
         :param size: If None, use len(buf)
@@ -108,7 +113,13 @@ class Socket(Allocated[ClientT_co]):
         return n
 
     async def sendall(self, buf: bytes, flags: int = 0) -> None:
-        """Send the entire buffer, retrying until all bytes are written."""
+        r"""Send the entire buffer, retrying until all bytes are written.
+
+        ```python
+        sock = p.network.tcp_connect("127.0.0.1", 8080)
+        sock.sendall(b"GET / HTTP/1.0\r\n\r\n")
+        ```
+        """
         size = len(buf)
         offset = 0
         async with self._client.safe_malloc(size) as block:
@@ -126,8 +137,14 @@ class Socket(Allocated[ClientT_co]):
         return await chunk.peek(err)
 
     async def recv(self, size: int = CHUNK_SIZE, flags: int = 0) -> bytes:
-        """
+        r"""
         Receive up to size bytes from the remote socket fd.
+
+        ```python
+        sock = p.network.tcp_connect("127.0.0.1", 8080)
+        sock.sendall(b"GET / HTTP/1.0\r\n\r\n")
+        sock.recv(15)  # b'HTTP/1.0 200 OK'
+        ```
 
         :param size: chunk size
         :param flags: flags for recv() syscall. MSG_NOSIGNAL will always be added
@@ -137,7 +154,14 @@ class Socket(Allocated[ClientT_co]):
             return await self._recv(chunk, size, flags=flags)
 
     async def recvall(self, size: int, flags: int = 0) -> bytes:
-        """recv at remote until all buffer is received"""
+        r"""recv at remote until all buffer is received
+
+        ```python
+        sock = p.network.tcp_connect("127.0.0.1", 8080)
+        sock.sendall(b"GET / HTTP/1.0\r\n\r\n")
+        sock.recvall(15)  # b'HTTP/1.0 200 OK'
+        ```
+        """
         buf = b""
         async with self._client.safe_malloc(size) as chunk:
             while len(buf) < size:
@@ -154,26 +178,63 @@ class Socket(Allocated[ClientT_co]):
             return result, parse_sockaddr(await addr.peek(struct.unpack("<I", await addr_len.peek(4))[0]))
 
     async def getsockname(self) -> Address:
-        """Return the local address: (host, port), or the path of a unix socket."""
+        """Return the local address: (host, port), or the path of a unix socket.
+
+        ```python
+        server = p.network.unix_listen("/tmp/demo/sock")
+        server.getsockname()  # '/tmp/demo/sock'
+        sock = p.network.tcp_connect("127.0.0.1", 8080)
+        sock.getsockname()  # ('127.0.0.1', 58716), the port the system picked
+        ```
+        """
         return (await self._sockaddr_call("getsockname"))[1]
 
     async def getpeername(self) -> Address:
-        """Return the address of the connected peer."""
+        """Return the address of the connected peer.
+
+        ```python
+        sock = p.network.tcp_connect("127.0.0.1", 8080)
+        sock.getpeername()  # ('127.0.0.1', 8080)
+        ```
+        """
         return (await self._sockaddr_call("getpeername"))[1]
 
     async def accept(self) -> "tuple[Socket[ClientT_co], Address]":
-        """Wait for a connection on a listening socket. Returns (socket, peer address)."""
+        """Wait for a connection on a listening socket. Returns (socket, peer address).
+
+        ```python
+        server = p.network.tcp_listen("127.0.0.1", 9000)
+        client = p.network.tcp_connect("127.0.0.1", 9000)
+        conn, peer = server.accept()
+        peer == client.getsockname()  # True
+        ```
+        """
         fd, address = await self._sockaddr_call("accept")
         return Socket(self._client, fd), address
 
     async def recvfrom(self, size: int = CHUNK_SIZE, flags: int = 0) -> tuple[bytes, Address]:
-        """Receive a datagram. Returns (data, sender address)."""
+        """Receive a datagram. Returns (data, sender address).
+
+        ```python
+        receiver = p.network.udp_socket("127.0.0.1", 9001)
+        sender = p.network.udp_socket()
+        sender.sendto(b"ping", "127.0.0.1", 9001)
+        receiver.recvfrom()  # (b'ping', ('127.0.0.1', 61787))
+        ```
+        """
         async with self._client.safe_malloc(size) as chunk:
             received, address = await self._sockaddr_call("recvfrom", chunk, size, flags)
             return await chunk.peek(received), address
 
     async def sendto(self, buf: bytes, address: str, port: int, flags: int = 0) -> int:
-        """Send a datagram to address:port. Returns how many bytes were sent."""
+        """Send a datagram to address:port. Returns how many bytes were sent.
+
+        ```python
+        receiver = p.network.udp_socket("127.0.0.1", 9001)
+        sender = p.network.udp_socket()
+        sender.sendto(b"ping", "127.0.0.1", 9001)  # 4
+        ```
+        """
         dest = build_sockaddr(address, port)
         sent = (await self._client.symbols.sendto(self.fd, buf, len(buf), flags, dest, len(dest))).c_int64
         if sent < 0:
@@ -181,12 +242,27 @@ class Socket(Allocated[ClientT_co]):
         return sent
 
     async def shutdown(self, how: int = SHUT_RDWR) -> None:
-        """Shut down one or both halves of the connection."""
+        r"""Shut down one or both halves of the connection.
+
+        ```python
+        sock = p.network.tcp_connect("127.0.0.1", 8080)
+        sock.sendall(b"GET / HTTP/1.0\r\n\r\n")
+        sock.shutdown(SHUT_WR)  # nothing more to send; the reply can still be read
+        sock.recv(15)  # b'HTTP/1.0 200 OK'
+        ```
+        """
         if (await self._client.symbols.shutdown(self.fd, how)).c_int32 != 0:
             await self._client.raise_errno_exception(f"shutdown() failed for fd: {self.fd}")
 
     async def getsockopt(self, level: int, option_name: int, size: int = 4) -> bytes:
-        """Return the raw value of a socket option."""
+        """Return the raw value of a socket option.
+
+        ```python
+        sock = p.network.udp_socket()
+        sock.setbufsize(0x10000)
+        int.from_bytes(sock.getsockopt(SOL_SOCKET, SO_RCVBUF), "little")  # 65536
+        ```
+        """
         async with self._client.safe_malloc(size) as value, self._client.safe_malloc(4) as value_len:
             await value_len.poke(struct.pack("<I", size))
             if (await self._client.symbols.getsockopt(self.fd, level, option_name, value, value_len)).c_int32 != 0:
@@ -194,23 +270,61 @@ class Socket(Allocated[ClientT_co]):
             return await value.peek(struct.unpack("<I", await value_len.peek(4))[0])
 
     async def setsockopt(self, level: int, option_name: int, option_value: bytes):
+        """Set a socket option to the raw bytes `option_value`.
+
+        ```python
+        sock = p.network.udp_socket()
+        sock.setsockopt(SOL_SOCKET, SO_RCVBUF, (0x10000).to_bytes(4, "little"))
+        ```
+        """
         if await self._client.symbols.setsockopt(self.fd, level, option_name, option_value, len(option_value)) != 0:
             await self._client.raise_errno_exception(f"setsockopt() failed: {await self._client.get_last_error()}")
 
     async def setbufsize(self, size: int) -> None:
+        """Set both the send and the receive buffer size of the socket, in bytes.
+
+        ```python
+        sock = p.network.udp_socket()
+        sock.setbufsize(0x10000)
+        ```
+        """
         await self.setsockopt(SOL_SOCKET, SO_SNDBUF, struct.pack("<I", size))
         await self.setsockopt(SOL_SOCKET, SO_RCVBUF, struct.pack("<I", size))
 
     async def settimeout(self, seconds: int) -> None:
+        """Set the timeout of blocking sends and receives, in seconds.
+
+        ```python
+        sock = p.network.udp_socket("127.0.0.1", 9001)
+        sock.settimeout(1)
+        sock.recvfrom()  # raises RpcResourceTemporarilyUnavailableError after a second
+        ```
+        """
         self._timeout = seconds
         timeout = timeval(tv_sec=seconds, tv_usec=0).build()
         await self.setsockopt(SOL_SOCKET, SO_RCVTIMEO, timeout)
         await self.setsockopt(SOL_SOCKET, SO_SNDTIMEO, timeout)
 
     async def gettimeout(self) -> int | None:
+        """Return the timeout set with `settimeout`, or None if it was never set.
+
+        ```python
+        sock = p.network.udp_socket()
+        sock.settimeout(5)
+        sock.gettimeout()  # 5
+        ```
+        """
         return self._timeout
 
     async def setblocking(self, blocking: bool) -> None:
+        """Switch the socket between blocking and non-blocking mode.
+
+        ```python
+        sock = p.network.udp_socket()
+        sock.setblocking(False)
+        sock.getblocking()  # False
+        ```
+        """
         opts = (await self._client.symbols.fcntl(self.fd, F_GETFL, 0)).c_uint64
         if not blocking:
             opts |= O_NONBLOCK
@@ -221,6 +335,13 @@ class Socket(Allocated[ClientT_co]):
         self._blocking = blocking
 
     async def getblocking(self) -> bool:
+        """Return True if the socket is in blocking mode.
+
+        ```python
+        sock = p.network.udp_socket()
+        sock.getblocking()  # True
+        ```
+        """
         if self._blocking is None:
             self._blocking = await self._getblocking()
 
@@ -242,14 +363,28 @@ class Network(ClientBound[ClientT_co]):
         self._client = client
 
     async def socket(self, family=AF_INET, socktype=SOCK_STREAM, proto=0) -> int:
-        """Create a remote socket and return its file descriptor."""
+        """Create a remote socket and return its file descriptor.
+
+        ```python
+        fd = p.network.socket(AF_INET, SOCK_DGRAM)
+        p.symbols.close(fd)
+        ```
+        """
         result = (await self._client.symbols.socket(family, socktype, proto)).c_int32
         if result < 0:
             await self._client.raise_errno_exception(f"failed to create socket: {result}")
         return result
 
     async def tcp_connect(self, address: str, port: int) -> Socket:
-        """make target connect to given address:port and get socket object"""
+        r"""make target connect to given address:port and get socket object
+
+        ```python
+        sock = p.network.tcp_connect("127.0.0.1", 8080)
+        sock.sendall(b"GET / HTTP/1.0\r\n\r\n")
+        sock.recv(15)  # b'HTTP/1.0 200 OK'
+        sock.deallocate()
+        ```
+        """
         family = AF_INET6 if ":" in address else AF_INET
         sockfd = await self.socket(family=family, socktype=SOCK_STREAM, proto=0)
         servaddr = build_sockaddr(address, port)
@@ -261,7 +396,16 @@ class Network(ClientBound[ClientT_co]):
         return Socket(self._client, sockfd)
 
     async def unix_connect(self, filename: str) -> Socket:
-        """make target connect to given unix path and get socket object"""
+        """make target connect to given unix path and get socket object
+
+        ```python
+        server = p.network.unix_listen("/tmp/demo/sock")
+        client = p.network.unix_connect("/tmp/demo/sock")
+        conn, _ = server.accept()
+        client.sendall(b"ping")
+        conn.recv()  # b'ping'
+        ```
+        """
         sockfd = await self.socket(family=AF_UNIX, socktype=SOCK_STREAM, proto=0)
         servaddr = sockaddr_un(sun_path=filename).build()
         await self._client.set_errno(0)
@@ -287,7 +431,16 @@ class Network(ClientBound[ClientT_co]):
         return sock
 
     async def tcp_listen(self, address: str, port: int, backlog: int = 5) -> Socket[ClientT_co]:
-        """Make the target listen on address:port (port 0 picks a free one). accept() takes the connections."""
+        """Make the target listen on address:port (port 0 picks a free one). accept() takes the connections.
+
+        ```python
+        server = p.network.tcp_listen("127.0.0.1", 9000)
+        client = p.network.tcp_connect("127.0.0.1", 9000)
+        conn, peer = server.accept()
+        client.sendall(b"ping")
+        conn.recv()  # b'ping'
+        ```
+        """
         family = AF_INET6 if ":" in address else AF_INET
         sock = Socket(self._client, await self.socket(family=family, socktype=SOCK_STREAM, proto=0))
         await sock.setsockopt(SOL_SOCKET, SO_REUSEADDR, struct.pack("<I", 1))
@@ -295,13 +448,27 @@ class Network(ClientBound[ClientT_co]):
         return await self._listen(sock, backlog)
 
     async def unix_listen(self, filename: str, backlog: int = 5) -> Socket[ClientT_co]:
-        """Make the target listen on a unix socket path."""
+        """Make the target listen on a unix socket path.
+
+        ```python
+        server = p.network.unix_listen("/tmp/demo/sock")
+        server.getsockname()  # '/tmp/demo/sock'
+        ```
+        """
         sock = Socket(self._client, await self.socket(family=AF_UNIX, socktype=SOCK_STREAM, proto=0))
         await self._bind(sock, sockaddr_un(sun_path=filename).build(), filename)
         return await self._listen(sock, backlog)
 
     async def udp_socket(self, address: str | None = None, port: int = 0) -> Socket[ClientT_co]:
-        """Create a UDP socket on the target, bound to address:port if an address is given."""
+        """Create a UDP socket on the target, bound to address:port if an address is given.
+
+        ```python
+        receiver = p.network.udp_socket("127.0.0.1", 9001)
+        sender = p.network.udp_socket()
+        sender.sendto(b"ping", "127.0.0.1", 9001)
+        receiver.recvfrom()  # (b'ping', ('127.0.0.1', 61787))
+        ```
+        """
         family = AF_INET6 if address and ":" in address else AF_INET
         sock = Socket(self._client, await self.socket(family=family, socktype=SOCK_DGRAM, proto=0))
         if address is not None:
@@ -309,7 +476,14 @@ class Network(ClientBound[ClientT_co]):
         return sock
 
     async def getaddrinfo(self, host: str, port: int | None = None, family: int = 0, socktype: int = 0) -> list:
-        """Resolve a host name with the target's resolver (IPv4 and IPv6). Returns [] if it doesn't resolve."""
+        """Resolve a host name with the target's resolver (IPv4 and IPv6). Returns [] if it doesn't resolve.
+
+        ```python
+        p.network.getaddrinfo("localhost", 80, family=AF_INET, socktype=SOCK_STREAM)
+        # [Addrinfo(family=2, socktype=1, protocol=6, address=('127.0.0.1', 80))]
+        p.network.getaddrinfo("no-such-host.invalid")  # []
+        ```
+        """
         results = []
         # struct addrinfo: ai_flags, ai_family, ai_socktype, ai_protocol, ai_addrlen, ai_canonname, ai_addr, ai_next
         layout = "<iiiiI4xQQQ"
@@ -333,7 +507,12 @@ class Network(ClientBound[ClientT_co]):
         return results
 
     async def gethostbyname(self, name: str) -> Hostentry | None:
-        """Query DNS record. Returns None if not found."""
+        """Query DNS record. Returns None if not found.
+
+        ```python
+        p.network.gethostbyname("localhost")  # Hostentry(name='localhost', aliases=[], addresses=['127.0.0.1'])
+        ```
+        """
         aliases = []
         addresses = []
         result = await self._client.symbols.gethostbyname(name)
@@ -358,7 +537,13 @@ class Network(ClientBound[ClientT_co]):
         return Hostentry(name=name, aliases=aliases, addresses=addresses)
 
     async def interfaces(self) -> list[Interface]:
-        """get current interfaces"""
+        """get current interfaces
+
+        ```python
+        for interface in p.network.interfaces():
+            print(interface.name, interface.address, interface.netmask)  # lo0 127.0.0.1 255.0.0.0
+        ```
+        """
         results = []
         async with self._client.safe_calloc(8) as addresses:
             if (await self._client.symbols.getifaddrs(addresses)).c_int64 < 0:

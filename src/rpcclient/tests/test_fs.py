@@ -190,6 +190,7 @@ async def test_scandir_sanity(client: SyncClient, tmp_path: RemotePath[SyncClien
     assert await entries[0].is_file()
     assert not await entries[0].is_dir()
     assert not await entries[0].is_symlink()
+    assert entries[0].inode() == (await entries[0].stat()).st_ino
 
 
 async def test_stat_sanity(client: SyncClient, tmp_path: RemotePath[SyncClient]) -> None:

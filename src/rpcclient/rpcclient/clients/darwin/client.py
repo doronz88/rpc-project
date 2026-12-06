@@ -93,10 +93,21 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
         self._objc_class_cache: dict[str, objective_c_class.Class[DarwinSymbolT_co]] = {}
 
     def symbol(self, symbol: int) -> DarwinSymbolT_co:
+        """Get a `DarwinSymbol` for the given address (or any integer value).
+
+        ```python
+        p.symbol(0x100000000)  # <DarwinSymbol: 0x100000000>
+        p.symbol(-1)  # <DarwinSymbol: 0xffffffffffffffff>
+        ```
+        """
         return cast(DarwinSymbolT_co, DarwinSymbol(symbol, self))
 
     @classmethod
     async def create(cls, bridge: RpcBridge) -> Self:
+        """Create the client over a connected `bridge` and load CoreFoundation on the remote.
+
+        `ClientManager.create()` calls this for you.
+        """
         self = cls(bridge)
         if (
             await self.dlopen(
@@ -186,6 +197,14 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
         return Location(self)
 
     async def get_images(self) -> list[DyldImage]:
+        """List the images (the executable, dylibs, frameworks) dyld has loaded into the server process.
+
+        ```python
+        image = p.get_images()[0]
+        image.name  # the path of the server executable
+        image.base_address  # the address of its Mach-O header, as a symbol
+        ```
+        """
         m = []
         for i in range(await self.symbols._dyld_image_count()):
             module_name = await (await self.symbols._dyld_get_image_name(i)).peek_str()
@@ -194,28 +213,85 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
         return m
 
     async def images(self) -> list[DyldImage]:
+        """List the images dyld has loaded into the server process (same as `get_images()`).
+
+        ```python
+        [image for image in p.images() if image.name.endswith("/CoreFoundation")]
+        ```
+        """
         return await self.get_images()
 
     @cached_async_method
     async def get_uname(self) -> utsname:
+        """Get the utsname struct from remote. It is fetched once and then cached.
+
+        ```python
+        uname = p.get_uname()
+        uname.sysname  # 'Darwin'
+        uname.machine  # 'arm64' on an Apple silicon Mac, a model such as 'iPhone17,3' on iOS
+        ```
+        """
         async with self.safe_calloc(utsname.SIZE) as uname:
             assert await self.symbols.uname(uname) == 0
             return await uname.parse(utsname)
 
     async def is_idevice(self) -> bool:
+        """Return whether the remote is an iDevice: whether its uname machine starts with "i" (iPhone, iPad, ...).
+
+        ```python
+        p.is_idevice()  # False on a Mac, True on an iPhone
+        ```
+        """
         return (await self.get_uname()).machine.startswith("i")
 
     async def roots(self) -> list[str]:
-        """get a list of all accessible darwin roots when used for lookup of files/preferences/..."""
+        """get a list of all accessible darwin roots when used for lookup of files/preferences/...
+
+        ```python
+        p.roots()  # ['/', '/var/root'], and the platform's home directories
+        ```
+        """
         return ["/", "/var/root"]
 
     async def showobject(self, object_address: int) -> dict:
+        """Describe the Objective-C object at `object_address`: its class, ivars (with values), properties and methods.
+
+        The keys are `class_name`, `class_address`, `class_super`, `ivars`, `protocols`, `properties` and `methods`.
+        `ObjectiveCSymbol` is the convenient wrapper around this.
+
+        ```python
+        p.showobject(p.cf("hello"))["class_name"]  # '__NSCFString'
+        ```
+        """
         return json.loads((await self.rpc_call(RequestShowObject(address=object_address))).description)
 
     async def showclass(self, class_address: int) -> dict:
+        """Describe the Objective-C class at `class_address`: its super class, ivars, properties and methods.
+
+        The keys are `name`, `address`, `super`, `ivars`, `protocols`, `properties` and `methods`. `objc_get_class()`
+        is the convenient wrapper around this.
+
+        ```python
+        description = p.showclass(p.symbols.objc_getClass("NSObject"))
+        description["name"]  # 'NSObject'
+        description["super"]  # 0
+        ```
+        """
         return json.loads((await self.rpc_call(RequestShowClass(address=class_address))).description)
 
     async def get_class_list(self) -> dict[str, objective_c_class.Class]:
+        """Get every Objective-C class registered in the server process, by name.
+
+        The `Class` objects are not loaded yet (their name and methods are empty): call `reload()` on one to fill it.
+
+        ```python
+        classes = p.get_class_list()
+        "NSString" in classes  # True
+        ns_string = classes["NSString"]
+        ns_string.reload()
+        ns_string.name  # 'NSString'
+        ```
+        """
         ret = await self.rpc_call(RequestGetClassList())
         result = {}
         for _class in ret.classes:
@@ -223,6 +299,16 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
         return result
 
     async def decode_cf(self, symbol: int) -> CfSerializable:
+        """Convert the CoreFoundation / Foundation object at `symbol` to a python object.
+
+        The object goes through a binary property list, so it has to be made of plist types (strings, numbers,
+        booleans, dates, data, arrays and dictionaries); anything else raises `CfSerializationError`. kCFNull gives
+        None. `symbol.py()` is the shorter way to call it.
+
+        ```python
+        p.decode_cf(p.cf({"a": [1, 2.5, True]}))  # {'a': [1, 2.5, True]}
+        ```
+        """
         if await self.symbols.CFGetTypeID(symbol) == self._CFNullTypeID:
             return None
 
@@ -247,7 +333,17 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
         return result
 
     async def cf(self, o: CfSerializable) -> DarwinSymbolT_co:
-        """construct a CFObject from a given python object"""
+        """construct a CFObject from a given python object
+
+        The object goes through a binary property list, so it has to be made of plist types. Containers are created
+        mutable, and None gives kCFNull.
+
+        ```python
+        s = p.cf("hello")
+        s.objc_call("length")  # <DarwinSymbol: 0x5>
+        p.cf({"a": [1, 2.5, True], "b": b"x"}).py()  # {'a': [1, 2.5, True], 'b': b'x'}
+        ```
+        """
         if o is None:
             return await self.symbols.kCFNull.getindex(0)
 
@@ -269,6 +365,12 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
     def objc_symbol(self, address) -> ObjectiveCSymbol[DarwinSymbolT_co]:
         """
         Get objc symbol wrapper for given address
+
+        ```python
+        d = p.objc_symbol(p.cf({"a": 1}))
+        d.objc_call("objectForKey:", p.cf("a")).py()  # 1
+        ```
+
         :param address:
         :return: ObjectiveC symbol object
         """
@@ -277,6 +379,16 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
     async def objc_get_class(self, name: str) -> objective_c_class.Class[DarwinSymbolT_co]:
         """
         Get ObjC class object
+
+        The class description is loaded once per name and cached. A class that is not loaded in the server process
+        raises `GettingObjectiveCClassError`. Its class methods can be called as attributes, with `_` for each `:`.
+
+        ```python
+        NSString = p.objc_get_class("NSString")  # <objC Class "NSString">
+        NSString.stringWithUTF8String_("hi").py()  # 'hi'
+        NSString.objc_call("stringWithUTF8String:", "hi").py()  # 'hi'
+        ```
+
         :param name:
         :return:
         """
@@ -286,11 +398,26 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
         return self._objc_class_cache[name]
 
     def objc_get_class_lazy(self, name: str) -> "LazyObjectiveCClassSymbol[DarwinSymbolT_co]":
+        """Get a handle to the class `name` that is looked up (objc_getClass) only when it is first used.
+
+        Unlike `objc_get_class()`, nothing is sent now and the class description is never loaded. In the console the
+        result is resolved to the class symbol at once; wrap the call in `...( )` to keep the lazy handle.
+
+        ```python
+        NSString = ...(p.objc_get_class_lazy("NSString"))
+        NSString.objc_call("stringWithUTF8String:", "hi").py()  # 'hi'
+        ```
+        """
         return LazyObjectiveCClassSymbol(self, name)
 
     async def is_objc_type(self, symbol: DarwinSymbol) -> bool:
         """
         Test if a given symbol represents an objc object
+
+        ```python
+        p.is_objc_type(p.symbols.malloc(8))  # False
+        ```
+
         :param symbol:
         :return:
         """
@@ -300,6 +427,17 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
         return await (await class_info.objc_call("typeName")).py() == "ObjC"
 
     async def rebind_symbols(self, populate_global_scope: bool = True) -> None:
+        """Refresh `loaded_objc_classes`, the names of all Objective-C classes registered in the server process.
+
+        With `populate_global_scope` every class also becomes a global of the console, loaded on first use. Works
+        only inside the console (IPython); elsewhere it raises `RuntimeError`.
+
+        ```python
+        p.load_framework("Foundation")
+        p.rebind_symbols()
+        "NSProcessInfo" in p.loaded_objc_classes  # True
+        ```
+        """
         ip = get_ipython()
         if ip is None:
             raise RuntimeError("ipython is not running")
@@ -313,6 +451,15 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
                 ip.user_ns[name] = class_
 
     async def load_framework(self, name: str) -> None:
+        """Load a framework into the server process by name, from the public frameworks or else the private ones.
+
+        A name found in neither raises `MissingLibraryError`.
+
+        ```python
+        p.load_framework("Foundation")
+        p.symbols.objc_getClass("NSProcessInfo") != 0  # True
+        ```
+        """
         lib = await self.dlopen(f"{FRAMEWORKS_PATH}/{name}.framework/{name}", RTLD_NOW)
         if lib == 0:
             lib = await self.dlopen(f"{PRIVATE_FRAMEWORKS_PATH}/{name}.framework/{name}", RTLD_NOW)
@@ -320,10 +467,25 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
             raise MissingLibraryError(f"failed to load {name}")
 
     def load_framework_lazy(self, name: str) -> None:
-        """Register a framework to be loaded at the beginning of the next RPC call operation."""
+        """Register a framework to be loaded at the beginning of the next RPC call operation.
+
+        ```python
+        p.load_framework_lazy("SystemConfiguration")  # nothing is sent yet
+        p.symbols.SCDynamicStoreCopyComputerName(0, 0).py()  # the framework is loaded first; gives the computer name
+        ```
+        """
         self.pre_rpc_call_hooks.append(partial(self.load_framework, name=name))
 
     async def load_all_libraries(self, rebind_symbols: bool = True) -> None:
+        """Load every framework, private framework and `/usr/lib` dylib into the server process (this takes a while).
+
+        A few frameworks known to misbehave are skipped. With `rebind_symbols`, `rebind_symbols()` runs afterwards, so
+        every Objective-C class becomes a console global; that part works only inside the console.
+
+        ```python
+        p.load_all_libraries()
+        ```
+        """
         logger.debug(f"loading frameworks: {FRAMEWORKS_PATH}")
         await self._load_frameworks(FRAMEWORKS_PATH)
         logger.debug(f"loading frameworks: {PRIVATE_FRAMEWORKS_PATH}")
@@ -349,8 +511,14 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
     async def create_autorelease_pool_ctx(self) -> autorelease_pool.AutorelesePoolCtx:
         """
         Create `AutoreleasePoolCtx` representing an Objective-C `NSAutoreleasePool`.
-        Automatically initialize the new pool, can be used with `with` to
-        manage a section which would be drained after exiting.
+        The pool is pushed when entering an `async with` block and drained when
+        leaving it; `drain()` does nothing before that.
+
+        ```python
+        async with await p.create_autorelease_pool_ctx() as ctx:
+            await p.cf("temp")  # autoreleased objects created here are released when the block ends
+            print(await ctx.get_autorelease_pool())  # <AutoreleasePool 0x7689010058 contains 1 objects>
+        ```
 
         :return: `AutorelesePoolCtx`
         """
@@ -360,6 +528,12 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
         """
         Get all autorelease pools currently in the thread.
 
+        ```python
+        async with await p.create_autorelease_pool_ctx():
+            await p.cf("temp")
+            print(await p.get_autorelease_pools())  # [..., <AutoreleasePool 0x7b4f27f100 contains 1 objects>]
+        ```
+
         :return: List of `AutoreleasePool` instances found in the dump
         """
         return await autorelease_pool.get_autorelease_pools(self)
@@ -367,6 +541,13 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
     async def get_current_autorelease_pool(self) -> autorelease_pool.AutoreleasePool:
         """
         Get the most recently created autorelease pool.
+
+        ```python
+        async with await p.create_autorelease_pool_ctx():
+            await p.cf("temp")
+            pool = await p.get_current_autorelease_pool()
+            print(await pool.display())  # one line per object: its index, address and class name
+        ```
 
         :return: The last `AutoreleasePool` in the list (most recent)
         :raises IndexError: if no pools are found
@@ -377,10 +558,23 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
 class LazyObjectiveCClassSymbol(LazySymbol[DarwinSymbolT_co]):
     @cached_async_method
     async def resolve(self) -> DarwinSymbolT_co:
+        """Look the class up (objc_getClass) and return its symbol, 0 if there is no such class. The result is cached.
+
+        ```python
+        NSString = ...(p.objc_get_class_lazy("NSString"))
+        NSString.resolve() == p.symbols.objc_getClass("NSString")  # True
+        ```
+        """
         return await self._client.symbols.objc_getClass(self.name)
 
     async def objc_call(
         self, selector: str, *params: RemoteCallArg, va_list_index: int | None = None
     ) -> DarwinSymbolT_co:
-        """call an objc method on a given object and return a symbol"""
+        """call an objc method on a given object and return a symbol
+
+        ```python
+        NSString = ...(p.objc_get_class_lazy("NSString"))
+        NSString.objc_call("stringWithUTF8String:", "hi").py()  # 'hi'
+        ```
+        """
         return await (await self.resolve())._objc_call(selector, *params, va_list_index=va_list_index)

@@ -37,6 +37,7 @@ class Duet(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_
 
     @cached_async_method
     async def DKSystemEventStreams_cls_cls(self) -> DarwinSymbolT_co:
+        """Return the class of the `_DKSystemEventStreams` class object, whose methods name the system event streams."""
         return await self._client.symbols.objc_getClass(await self.DKSystemEventStreams_cls.resolve())
 
     async def knowledge_store(self) -> "KnowledgeStoreDup[DarwinSymbolT_co]":
@@ -132,6 +133,7 @@ class KnowledgeStoreContext(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic
 
     @staticmethod
     async def get_streams(client: "DarwinClient[DarwinSymbolT_co]") -> dict[str, DarwinSymbolT_co]:
+        """Return the system event streams by name: one for every method of `_DKSystemEventStreams`."""
         streams = {}
 
         async with client.safe_malloc(8) as count:
@@ -152,7 +154,7 @@ class KnowledgeStoreContext(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic
         """Retrieve all events for a single stream.
 
         :param stream: Stream identifier.
-        :returns: List of events or `None` when the stream is empty.
+        :returns: List of events, empty when the stream has none.
         """
         raw_events = await self._query_raw_events(stream)
         event_count = await raw_events.objc_call("count") if raw_events != 0 else 0
@@ -231,6 +233,15 @@ class KnowledgeStoreDup(KnowledgeStoreContext[DarwinSymbolT_co]):
 
     @classmethod
     async def create(cls, client: "DarwinClient[DarwinSymbolT_co]") -> Self:
+        """Copy the knowledge store into a temporary directory on the target and open the copy read-only.
+        `p.duet.knowledge_store()` does this for you.
+
+        ```python
+        from rpcclient.clients.darwin.subsystems.duet import KnowledgeStoreDup
+        async with await KnowledgeStoreDup.create(p) as store:
+            events = await store.query_events_streams()
+        ```
+        """
         origin_path = client.fs.remote_path(
             await (await client.duet.CDPaths_cls.objc_call("knowledgeDirectory")).py(str)
         )
@@ -267,6 +278,9 @@ class KnowledgeStoreXPC(KnowledgeStoreContext[DarwinSymbolT_co]):
 
     @classmethod
     async def create(cls, client: "DarwinClient[DarwinSymbolT_co]") -> Self:
+        """Connect to the live knowledge store (`+[_DKKnowledgeStore knowledgeStore]`).
+        `p.duet.knowledge_store_xpc()` does this for you.
+        """
         return cls(
             client,
             await cls.get_streams(client),

@@ -19,6 +19,12 @@ class Keychain(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymb
         self._client = client
 
     async def add_internet_password(self, account: str, server: str, password: str) -> None:
+        """Add an internet password for `account` at `server` to the keychain.
+
+        ```python
+        p.keychain.add_internet_password("user", "example.com", "s3cret")
+        ```
+        """
         attributes = await (await self._client.symbols.objc_getClass("NSMutableDictionary")).objc_call("new")
         await attributes.objc_call(
             "setObject:forKey:",
@@ -45,21 +51,65 @@ class Keychain(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymb
             raise BadReturnValueError(f"SecItemAdd() returned: {err}")
 
     async def query_apple_share_passwords(self) -> list[dict]:
+        """Return every AppleShare password the server process can access in the
+        keychain, as a dictionary of attributes each.
+
+        ```python
+        p.keychain.query_apple_share_passwords()
+        ```
+        """
         return await self._query(await self._client.symbols.kSecClassAppleSharePassword.resolve())
 
     async def query_internet_passwords(self) -> list[dict]:
+        """Return every internet password the server process can access in the
+        keychain, as a dictionary of attributes each.
+
+        ```python
+        p.keychain.query_internet_passwords()
+        ```
+        """
         return await self._query(await self._client.symbols.kSecClassInternetPassword.resolve())
 
     async def query_generic_passwords(self) -> list[dict]:
+        """Return every generic password the server process can access in the
+        keychain, as a dictionary of attributes each.
+
+        ```python
+        p.keychain.query_generic_passwords()
+        ```
+        """
         return await self._query(await self._client.symbols.kSecClassGenericPassword.resolve())
 
     async def query_identities(self) -> list[dict]:
+        """Return every identity (a certificate with its private key) the server process can access in the
+        keychain, as a dictionary of attributes each.
+
+        ```python
+        p.keychain.query_identities()
+        ```
+        """
         return await self._query(await self._client.symbols.kSecClassIdentity.resolve())
 
     async def query_certificates(self) -> list[dict]:
+        """Return every certificate the server process can access in the
+        keychain, as a dictionary of attributes each.
+
+        ```python
+        certificates = p.keychain.query_certificates()
+        certificates[0]["labl"]  # the first certificate's label
+        ```
+        """
         return await self._query(await self._client.symbols.kSecClassCertificate.resolve())
 
     async def query_keys(self) -> list[dict]:
+        """Return every key the server process can access in the
+        keychain, as a dictionary of attributes each.
+
+        ```python
+        keys = p.keychain.query_keys()
+        keys[0]["labl"]  # the first key's label
+        ```
+        """
         return await self._query(await self._client.symbols.kSecClassKey.resolve())
 
     async def _query(self: "Keychain[DarwinSymbolT]", class_type: DarwinSymbolT) -> list[dict]:

@@ -208,14 +208,28 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
 
     @cached_property
     def symbols(self) -> SymbolsJar[SymbolT_co]:
+        """The symbols loaded in the server process: attribute or index access looks a name up with dlsym.
+
+        ```python
+        p.symbols.strlen("hello")  # <DarwinSymbol: 0x5>
+        p.symbols["getpid"]()
+        ```
+        """
         return SymbolsJar(self)
 
     @cached_property
     def null(self) -> SymbolT_co:
+        """A symbol for address 0, to pass as NULL or to compare a result against.
+
+        ```python
+        p.symbols.getenv("NO_SUCH_VARIABLE") == p.null  # True
+        ```
+        """
         return self.symbol(0)
 
     @classmethod
     async def create(cls, bridge: RpcBridge) -> Self:
+        """Create the client over a connected `bridge`. `ClientManager.create()` calls this for you."""
         return cls(bridge)
 
     @subsystem
@@ -239,7 +253,12 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
         return WebDav(self)
 
     async def info(self) -> None:
-        """print information about the current target"""
+        """print information about the current target
+
+        ```python
+        p.info()  # prints sysname, nodename, release, version, machine, uid, gid, pid, ppid and progname
+        ```
+        """
         uname = await self.get_uname()
         print("sysname:", uname.sysname)
         print("nodename:", uname.nodename)
@@ -255,7 +274,14 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
     _cached_progname: str | None = None
 
     async def get_progname(self) -> str:
-        """get the program name from remote"""
+        """get the program name from remote
+
+        The name is fetched once and then cached.
+
+        ```python
+        p.get_progname()  # 'rpcserver_macosx'
+        ```
+        """
         if self._cached_progname is None:
             # bugfix https://github.com/doronz88/rpc-project/issues/405
             # Default Linux libraries don't expose `getprogname()`, so instead we use the `__progname` global symbol.
@@ -265,7 +291,12 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
         return self._cached_progname
 
     async def progname(self) -> str:
-        """get the program name from remote"""
+        """get the program name from remote
+
+        ```python
+        p.progname()  # 'rpcserver_macosx'
+        ```
+        """
         return await self.get_progname()
 
     @abc.abstractmethod
@@ -273,27 +304,66 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
         """get the utsname struct from remote"""
 
     async def uname(self) -> Any:
-        """get the utsname struct from remote"""
+        """get the utsname struct from remote
+
+        ```python
+        p.uname().sysname  # 'Darwin'
+        ```
+        """
         return await self.get_uname()
 
     @property
     def id(self) -> int:
+        """The id the server gave this connection: the pid of the server process that serves it.
+
+        ```python
+        p.id == p.get_pid()  # True
+        ```
+        """
         return self._bridge.client_id
 
     @property
     def platform(self) -> str:
+        """The platform the server reported in its handshake.
+
+        ```python
+        p.platform  # 'osx' on macOS, 'ios' on iOS
+        ```
+        """
         return self._bridge.platform
 
     @property
     def sysname(self) -> str:
+        """The lower-cased uname sysname the server reported in its handshake.
+
+        ```python
+        p.sysname  # 'darwin'
+        ```
+        """
         return self._bridge.sysname
 
     @property
     def arch(self) -> int:
+        """The server's CPU architecture, one of the `ARCH_*` values of `rpcclient.protos.rpc_pb2`.
+
+        ```python
+        from rpcclient.protos.rpc_pb2 import ARCH_ARM64
+        p.arch == ARCH_ARM64  # True on Apple silicon
+        ```
+        """
         return self._bridge.arch
 
     async def rpc_call(self, request: Message) -> Any:
-        """Send a request message (e.g. `RequestDlopen(filename=..., mode=...)`) and return the server's reply."""
+        """Send a request message (e.g. `RequestDlopen(filename=..., mode=...)`) and return the server's reply.
+
+        The hooks in `self.pre_rpc_call_hooks` run (once) before the request is sent.
+
+        ```python
+        from rpcclient.protos.rpc_api_pb2 import RequestDlopen
+        reply = p.rpc_call(RequestDlopen(filename="/usr/lib/libz.dylib", mode=RTLD_NOW))
+        reply.handle  # the same handle `p.dlopen()` wraps in a symbol
+        ```
+        """
         # Pop all hooks here, to prevent hooks from running out of order due to recursion.
         hooks, self.pre_rpc_call_hooks[:] = self.pre_rpc_call_hooks[::-1], []
         try:
@@ -315,17 +385,39 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
             raise
 
     async def dlopen(self, filename: str, mode: int) -> SymbolT_co:
-        """Load a shared library on the remote host and return its handle."""
+        """Load a shared library on the remote host and return its handle.
+
+        The handle is 0 when loading failed.
+
+        ```python
+        lib = p.dlopen("/usr/lib/libz.dylib", RTLD_NOW)
+        p.dlopen("/nonexistent.dylib", RTLD_NOW)  # <DarwinSymbol: 0x0>
+        ```
+        """
         return self.symbol((await self.rpc_call(RequestDlopen(filename=filename, mode=mode))).handle)
 
     async def dlclose(self, lib: int) -> int:
-        """Close a previously opened remote library handle."""
+        """Close a previously opened remote library handle.
+
+        ```python
+        lib = p.dlopen("/usr/lib/libz.dylib", RTLD_NOW)
+        p.dlclose(lib)  # 0
+        ```
+        """
         return (await self.rpc_call(RequestDlclose(handle=ctypes.c_uint64(lib).value))).res
 
     async def dlsym(self, lib: int, symbol_name: str) -> int:
         """Resolve a symbol name in a remote library handle and return its address.
 
-        Runs and pops any hooks in `self.pre_dlsym_hooks` first.
+        The address is a plain `int`, 0 when the symbol was not found. Runs and pops any hooks in
+        `self.pre_rpc_call_hooks` first.
+
+        ```python
+        lib = p.dlopen("/usr/lib/libz.dylib", RTLD_NOW)
+        zlib_version = p.symbol(p.dlsym(lib, "zlibVersion"))
+        zlib_version().peek_str()  # e.g. '1.2.12'
+        p.dlsym(lib, "no_such_symbol")  # 0
+        ```
         """
         return (await self.rpc_call(RequestDlsym(handle=ctypes.c_uint64(lib).value, symbol_name=symbol_name))).ptr
 
@@ -339,7 +431,15 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
         return_raw: bool = False,
         va_list_index: int | None = None,
     ) -> float | SymbolT_co | Any:
-        """call a remote function and retrieve its return value as a Symbol object"""
+        """call a remote function and retrieve its return value as a Symbol object
+
+        Calling a symbol (`p.symbols.strlen("hello")`) ends up here. An `address` of 0 raises `ArgumentError`.
+
+        ```python
+        p.call(p.symbols.strlen, ["hello"])  # <DarwinSymbol: 0x5>
+        p.call(p.symbols.sqrt, [16.0], return_float64=True)  # 4.0
+        ```
+        """
         if va_list_index is None:
             va_list_index = 0xFFFF
 
@@ -378,7 +478,14 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
 
     @null_pointer_guard
     async def peek(self, address: int, size: int) -> bytes:
-        """peek data at the given address"""
+        """peek data at the given address
+
+        ```python
+        buf = p.symbols.malloc(8)
+        p.poke(buf, b"abcd")
+        p.peek(buf, 4)  # b'abcd'
+        ```
+        """
         try:
             return (await self.rpc_call(RequestPeek(address=address, size=size))).data
         except ServerResponseError as e:
@@ -386,14 +493,28 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
 
     @null_pointer_guard
     async def poke(self, address: int, data: bytes) -> Any:
-        """poke data at a given address"""
+        """poke data at a given address
+
+        ```python
+        buf = p.symbols.malloc(8)
+        p.poke(buf, b"abcd")
+        p.peek(buf, 4)  # b'abcd'
+        ```
+        """
         try:
             return await self.rpc_call(RequestPoke(address=address, data=data))
         except ServerResponseError as e:
             raise ArgumentError() from e
 
     async def get_dummy_block(self) -> SymbolT_co:
-        """Get an address for a stub block containing nothing"""
+        """Get an address for a stub block containing nothing
+
+        Pass it where a function requires a block argument and you do not need the callback.
+
+        ```python
+        block = p.get_dummy_block()
+        ```
+        """
         block_size = block_literal.SIZE
         desc_size = block_descriptor.SIZE
 
@@ -414,7 +535,16 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
         return block
 
     async def listdir(self, path: str | PurePath) -> list[ProtocolDirent]:
-        """get an address for a stub block containing nothing"""
+        """List the entries of the directory at `path` ("." and ".." included), each with its lstat and stat results.
+
+        This is the raw request behind `p.fs.listdir()` and `p.fs.scandir()`.
+
+        ```python
+        entry = next(e for e in p.listdir("/etc") if e.d_name == "hosts")
+        entry.d_type == DT_REG  # True
+        entry.lstat.st_size  # its size in bytes
+        ```
+        """
         entries: list[ProtocolDirent] = []
         try:
             ret = await self.rpc_call(RequestListDir(path=str(path)))
@@ -477,6 +607,14 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
         """
         spawn a new process and forward its stdin, stdout & stderr
 
+        ```python
+        import io
+        out = io.StringIO()
+        p.spawn(["/bin/echo", "hello"], stdin="", stdout=out).error  # 0, the exit code
+        out.getvalue()  # 'hello' and a CR LF line ending, since the process runs on a pty
+        p.spawn(["/bin/sleep", "1"], background=True).pid  # returns at once
+        ```
+
         :param argv: argv of the process to be executed
         :param envp: envp of the process to be executed
         :param stdin: either a file object to read from OR a string
@@ -516,13 +654,35 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
         """Get a symbol object from a given address"""
 
     async def get_errno(self) -> int:
+        """Get the errno of the thread that serves this client.
+
+        ```python
+        p.symbols.open("/nonexistent", O_RDONLY)
+        p.get_errno() == ENOENT  # True
+        ```
+        """
         return await self.symbols.errno.getindex(0)
 
     async def set_errno(self, value: int) -> None:
+        """Set the errno of the thread that serves this client.
+
+        ```python
+        p.set_errno(0)
+        p.get_errno()  # <DarwinSymbol: 0x0>
+        ```
+        """
         await self.symbols.errno.setindex(0, value)
 
     async def get_last_error(self) -> str:
-        """get info about the last occurred error"""
+        """get info about the last occurred error
+
+        The result is the errno and its strerror() text, or an empty string when errno is 0.
+
+        ```python
+        p.symbols.open("/nonexistent", O_RDONLY)
+        p.get_last_error()  # '[0x2] No such file or directory'
+        ```
+        """
         if not (errno := await self.get_errno()):
             return ""
         err_str_ptr = await self.symbols.strerror(errno)
@@ -530,6 +690,12 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
         return f"[{errno}] {err_str}"
 
     async def environ(self) -> list[str]:
+        """Get the environment of the server process as a list of "NAME=value" strings.
+
+        ```python
+        [var for var in p.environ() if var.startswith("PATH=")]
+        ```
+        """
         result = []
         environ = await self.symbols.environ.getindex(0)
         i = 0
@@ -539,11 +705,23 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
         return result
 
     async def setenv(self, name: str, value: str) -> None:
-        """set process environment variable"""
+        """set process environment variable
+
+        ```python
+        p.setenv("RPC_DOC", "1")
+        p.getenv("RPC_DOC")  # '1'
+        ```
+        """
         await (await self.symbols.setenv.resolve()).call(name, value)
 
     async def getenv(self, name: str) -> str | None:
-        """get process environment variable"""
+        """get process environment variable
+
+        ```python
+        p.getenv("HOME")
+        p.getenv("NO_SUCH_VARIABLE")  # None
+        ```
+        """
         value = await self.symbols.getenv(name)
         if not isinstance(value, Symbol) or not value:
             return None
@@ -552,28 +730,62 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
     _cached_pid: int | None = None
 
     async def get_pid(self) -> int:
+        """Get the pid of the server process that serves this client. It is fetched once and then cached.
+
+        ```python
+        p.get_pid() == p.symbols.getpid()  # True
+        ```
+        """
         if self._cached_pid is None:
             self._cached_pid = int(await self.symbols.getpid())
 
         return self._cached_pid
 
     async def pid(self) -> int:
+        """Get the pid of the server process that serves this client (same as `get_pid()`).
+
+        ```python
+        p.pid() == p.symbols.getpid()  # True
+        ```
+        """
         return await self.get_pid()
 
     @asynccontextmanager
     async def safe_calloc(self, size: int) -> AsyncGenerator[SymbolT_co]:
+        """Allocate `size` zeroed bytes on the remote for the duration of an `async with` block, then free them.
+
+        ```python
+        async with p.safe_calloc(16) as buf:
+            print(await buf.peek(16))  # 16 zero bytes
+        ```
+        """
         async with self.safe_malloc(size) as x:
             await x.poke(b"\x00" * size)
             yield x
 
     @asynccontextmanager
     async def safe_malloc(self, size: int) -> AsyncGenerator[SymbolT_co]:
+        """Allocate `size` bytes on the remote for the duration of an `async with` block, then free them.
+
+        ```python
+        async with p.safe_malloc(8) as buf:
+            await buf.setindex(0, 0x41)
+            print(await buf.peek(8))  # b'A' followed by 7 zero bytes
+        ```
+        """
         ptr = cast(SymbolT_co, await self.symbols.malloc(size))
         async with self.freeing(ptr) as x:
             yield x
 
     @asynccontextmanager
     async def freeing(self, symbol: SymbolT) -> AsyncGenerator[SymbolT]:
+        """Yield `symbol` for the duration of an `async with` block and free() it on exit, unless it is 0.
+
+        ```python
+        async with p.freeing(await p.symbols.strdup("hello")) as s:
+            print(await s.peek_str())  # hello
+        ```
+        """
         try:
             yield symbol
         finally:
@@ -581,6 +793,12 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
                 await self.symbols.free(symbol)
 
     async def close(self) -> None:
+        """Tell the server to end this session and close the connection. The client is unusable afterwards.
+
+        ```python
+        p.close()
+        ```
+        """
         try:
             await self.rpc_call(RequestCloseClient())
         finally:
@@ -594,6 +812,10 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
             raise SpawnError(f"failed to spawn: {argv}") from e
 
     async def enter_pty_mode(self, stdin=sys.stdin, stdout=sys.stdout):
+        """Forward `stdin` to the process just started on the remote and its output to `stdout`, until it exits.
+
+        Returns the exit code. This is the second half of `spawn()`: call `spawn()` instead.
+        """
         # the socket must be non-blocking for using select()
         sock = self._bridge.sock.raw_socket
         blocking = sock.getblocking()
@@ -657,6 +879,17 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
         tty.setraw(fd)  # pyright: ignore[reportPossiblyUnboundVariable]
 
     async def raise_errno_exception(self, message: str):
+        """Raise the exception that matches the remote errno, with `message` and the last error appended.
+
+        ENOENT raises `RpcFileNotFoundError`, EPERM `RpcPermissionError` and so on; any other errno raises
+        `BadReturnValueError`.
+
+        ```python
+        if p.symbols.open("/nonexistent", O_RDONLY).c_int32 == -1:
+            p.raise_errno_exception("failed to open")
+        # RpcFileNotFoundError: failed to open ([0x2] No such file or directory)
+        ```
+        """
         message += f" ({await self.get_last_error()})"
         exceptions = {
             EPERM: RpcPermissionError,
@@ -680,6 +913,13 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
 
         sock_buf_size is required for captures above 6KB, as any write above this value would block until a read is performed.
 
+        ```python
+        async with p.capture_fd(1) as cap:
+            await p.symbols.puts("hello")
+            await p.symbols.fflush(0)
+            print(await cap.read())  # b'hello' and a newline
+        ```
+
         :param fd: FD to capture
         :param sock_buf_size: Buffer size for the capture socket, if not specified, default value is used.
         :return: CaptureFD object
@@ -687,9 +927,24 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
         return CaptureFD(self, fd, sock_buf_size)
 
     async def last_error(self) -> str:
+        """Get info about the last occurred error (same as `get_last_error()`).
+
+        ```python
+        p.symbols.open("/nonexistent", O_RDONLY)
+        p.last_error()  # '[0x2] No such file or directory'
+        ```
+        """
         return await self.get_last_error()
 
     def shell(self) -> None:
+        """Start an interactive xonsh shell on this client, whose commands (ls, cd, cat, ...) act on the remote.
+
+        It returns when the shell exits.
+
+        ```python
+        p.shell()
+        ```
+        """
         from xonsh.built_ins import XSH
         from xonsh.main import main as xonsh_main
 

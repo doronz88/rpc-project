@@ -23,11 +23,21 @@ class Call(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]
         self._call: DarwinSymbolT_co = call
 
     async def disconnect(self) -> None:
-        """Disconnect the current call."""
+        """Disconnect the current call.
+
+        ```python
+        p.telephony.current_call().disconnect()
+        ```
+        """
         await self._send_action("CXEndCallAction")
 
     async def answer(self) -> None:
-        """Answer the current call."""
+        """Answer the current call.
+
+        ```python
+        p.telephony.current_call().answer()
+        ```
+        """
         await self._send_action("CXAnswerCallAction")
 
     async def _send_action(self, action_name: str) -> None:
@@ -55,14 +65,32 @@ class Telephony(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymbol
 
     @cached_async_method
     async def cx_call_controller(self) -> DarwinSymbolT_co:
+        """Return a CXCallController instance (created once and cached).
+
+        ```python
+        p.telephony.cx_call_controller().objc_call("callObserver")
+        ```
+        """
         return await (await self._client.symbols.objc_getClass("CXCallController")).objc_call("new")
 
     @cached_async_method
     async def cx_call_observer(self) -> DarwinSymbolT_co:
+        """Return the CXCallObserver of `cx_call_controller` (cached).
+
+        ```python
+        p.telephony.cx_call_observer().objc_call("calls").objc_call("count")  # 0 when there are no calls
+        ```
+        """
         return await (await type(self).cx_call_controller(self)).objc_call("callObserver")
 
     @cached_async_method
     async def ct_message_center(self) -> DarwinSymbolT_co:
+        """Return the shared CTMessageCenter (cached).
+
+        ```python
+        message_center = p.telephony.ct_message_center()
+        ```
+        """
         return await (await self._client.symbols.objc_getClass("CTMessageCenter")).objc_call("sharedMessageCenter")
 
     async def dial(self, number: str) -> None:
@@ -70,12 +98,21 @@ class Telephony(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymbol
         Start a call to a number.
 
         Use `current_call` to access the created call.
+
+        ```python
+        p.telephony.dial("+15555550100")
+        p.telephony.current_call().disconnect()
+        ```
         """
         await self._client.symbols.CTCallDial(await self._client.cf(number))
 
     async def send_sms(self, to_address: str, text: str, smsc: str = "1111") -> None:
         """
         Send an SMS message.
+
+        ```python
+        p.telephony.send_sms("+15555550100", "hello")
+        ```
 
         :param to_address: Destination phone address.
         :param text: Message text.
@@ -91,6 +128,12 @@ class Telephony(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymbol
     async def current_call(self) -> Call | None:
         """
         Return an object representing the current active call, if any.
+
+        ```python
+        call = p.telephony.current_call()  # None when there is no call
+        if call is not None:
+            call.answer()
+        ```
         """
         calls = await (await type(self).cx_call_observer(self)).objc_call("calls")
         call_count = await calls.objc_call("count")

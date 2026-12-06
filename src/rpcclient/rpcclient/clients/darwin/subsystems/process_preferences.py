@@ -45,7 +45,13 @@ class ProcessPreferences(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[
         self._host = kCFPreferencesAnyHost
 
     async def application_id(self) -> str:
-        """the resolved domain: the explicit id, or the process's own bundle id (``standardUserDefaults``)"""
+        """the resolved domain: the explicit id, or the process's own bundle id (``standardUserDefaults``)
+
+        ```python
+        prefs = p.processes.get_by_basename("SpringBoard").preferences()
+        prefs.application_id()  # 'com.apple.springboard'
+        ```
+        """
         if self._id is None:
             self._id = await type(self._process).bundle_id(self._process) or await type(self._process).name(
                 self._process
@@ -57,6 +63,11 @@ class ProcessPreferences(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[
 
         The target's data container (``CFFIXED_USER_HOME``) if sandboxed, else its ``HOME``
         (correct on macOS and iOS alike); falls back to the uid's iOS home if it has neither.
+
+        ```python
+        prefs = p.processes.get_by_basename("SpringBoard").preferences()
+        prefs.container()  # '/var/mobile'
+        ```
         """
         env = await type(self._process).environ(self._process)
         home = env.get("CFFIXED_USER_HOME") or env.get("HOME")
@@ -69,7 +80,13 @@ class ProcessPreferences(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[
         return await self._client.cf(await self.container())
 
     async def path(self) -> str:
-        """the fully-resolved plist file this domain maps to for the target (CurrentUser / AnyHost)"""
+        """the fully-resolved plist file this domain maps to for the target (CurrentUser / AnyHost)
+
+        ```python
+        prefs = p.processes.get_by_basename("SpringBoard").preferences()
+        prefs.path()  # '/var/mobile/Library/Preferences/com.apple.springboard.plist'
+        ```
+        """
         base = (
             "/Library/Preferences"
             if self._user == kCFPreferencesAnyUser
@@ -78,7 +95,14 @@ class ProcessPreferences(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[
         return f"{base}/{await self.application_id()}.plist"
 
     async def get(self, key: str) -> CfSerializable:
-        """read a single key as the target resolves it (``_CFPreferencesCopyValueWithContainer``)"""
+        """read a single key as the target resolves it (``_CFPreferencesCopyValueWithContainer``)
+
+        ```python
+        prefs = p.processes.get_by_basename("SpringBoard").preferences()
+        prefs.get("SBShowBatteryPercentage")
+        prefs.get("missing")  # None
+        ```
+        """
         return await (
             await self._client.symbols._CFPreferencesCopyValueWithContainer(
                 await self._client.cf(key),
@@ -90,12 +114,25 @@ class ProcessPreferences(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[
         ).py()
 
     async def get_dict(self) -> dict:
-        """the whole domain as the target resolves it (key list, then a value per key)"""
+        """the whole domain as the target resolves it (key list, then a value per key)
+
+        ```python
+        prefs = p.processes.get_by_basename("SpringBoard").preferences()
+        prefs.get_dict()
+        ```
+        """
         # NOTE: don't use _CFPreferencesCopyMultipleWithContainer with keysToFetch=NULL - unlike the
         # public CopyMultiple it does not guard the NULL and crashes. Enumerate keys, then read each.
         return {key: await self.get(key) for key in await self.get_keys()}
 
     async def get_keys(self) -> list[str]:
+        """the domain's keys as the target resolves it (empty if the domain has none)
+
+        ```python
+        prefs = p.processes.get_by_basename("SpringBoard").preferences()
+        prefs.get_keys()
+        ```
+        """
         result = await self._client.symbols._CFPreferencesCopyKeyListWithContainer(
             await self._client.cf(await self.application_id()),
             await self._client.cf(self._user),
@@ -107,16 +144,39 @@ class ProcessPreferences(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[
         return await result.py(list)
 
     async def set(self, key: str, value: CfSerializable) -> None:
-        """set a single key (value=None removes), then sync"""
+        """set a single key (value=None removes), then sync
+
+        ```python
+        prefs = p.processes.get_by_basename("SpringBoard").preferences("com.example.app")
+        prefs.set("greeting", "hello")
+        prefs.get("greeting")  # 'hello'
+        ```
+        """
         container = await self._container_arg()
         await self._set_value(key, value, container)
         await self._sync(container)
 
     async def remove(self, key: str) -> None:
+        """remove a single key, then sync
+
+        ```python
+        prefs = p.processes.get_by_basename("SpringBoard").preferences("com.example.app")
+        prefs.set("greeting", "hello")
+        prefs.remove("greeting")
+        prefs.get_keys()  # []
+        ```
+        """
         await self.set(key, None)
 
     async def set_dict(self, d: dict) -> None:
-        """replace the whole domain (removes keys not present in ``d``), then sync"""
+        """replace the whole domain (removes keys not present in ``d``), then sync
+
+        ```python
+        prefs = p.processes.get_by_basename("SpringBoard").preferences("com.example.app")
+        prefs.set_dict({"enabled": True, "count": 5})
+        prefs.get_dict()  # {'enabled': True, 'count': 5}
+        ```
+        """
         existing = set(await self.get_keys())
         container = await self._container_arg()
         for key in existing - set(d):
@@ -126,6 +186,14 @@ class ProcessPreferences(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[
         await self._sync(container)
 
     async def clear(self) -> None:
+        """remove every key of the domain, then sync
+
+        ```python
+        prefs = p.processes.get_by_basename("SpringBoard").preferences("com.example.app")
+        prefs.clear()
+        prefs.get_dict()  # {}
+        ```
+        """
         await self.set_dict({})
 
     async def _set_value(self, key: str, value: CfSerializable, container) -> None:

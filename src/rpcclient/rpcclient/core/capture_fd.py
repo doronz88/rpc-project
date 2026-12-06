@@ -63,7 +63,14 @@ class CaptureFD(Allocated["CoreClient[SymbolT_co]"], Generic[SymbolT_co]):
             self._socket_pair = None
 
     async def read(self) -> bytes:
-        """Read the bytes captured from `fd` so far."""
+        r"""Read the bytes captured from `fd` so far.
+
+        ```python
+        async with p.capture_fd(1) as capture:
+            await p.symbols.write(1, b"hello\n", 6)
+            print(await capture.read())  # b'hello\n'
+        ```
+        """
         data = b""
         if self._socket_pair is not None:
             async with self._client.safe_malloc(READ_SIZE) as buff:

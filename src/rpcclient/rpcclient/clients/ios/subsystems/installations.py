@@ -47,10 +47,15 @@ class Installations(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSy
         device can execute. It does not modify entitlements, signatures,
         provisioning profiles, or embedded binaries.
 
+        ```python
+        p.installations.install_ipa("~/Downloads/MyApp.ipa")  # the final ".../MyApp.app" path on the device
+        ```
+
         :param local_ipa: Local path to the IPA archive.
         :return: Final remote `.app` bundle path on the device.
-        :raises RuntimeError: If the IPA has no app bundle, staging fails,
-            container creation fails, or LaunchServices registration fails.
+        :raises ValueError: If the IPA has no app bundle.
+        :raises RuntimeError: If staging the app bundle on the device fails.
+        :raises BadReturnValueError: If container creation or LaunchServices registration fails.
         """
         local_ipa = Path(local_ipa).expanduser().resolve()
 

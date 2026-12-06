@@ -50,6 +50,18 @@ class AutoreleasePool(UserList[DarwinSymbolT], ClientBound["DarwinClient[DarwinS
     async def create(
         cls, client: "DarwinClient[DarwinSymbolT]", address: DarwinSymbolT
     ) -> "AutoreleasePool[DarwinSymbolT]":
+        """Create an `AutoreleasePool` for the pool that starts at `address` (a pool token) and read its objects.
+
+        `AutorelesePoolCtx.get_autorelease_pool()` and `p.get_autorelease_pools()` call this for you.
+
+        ```python
+        from rpcclient.clients.darwin.objective_c.autorelease_pool import AutoreleasePool
+        token = p.symbols.objc_autoreleasePoolPush()
+        p.cf("temp")
+        AutoreleasePool.create(p, token)  # <AutoreleasePool 0x7689010058 contains 1 objects>
+        p.symbols.objc_autoreleasePoolPop(token)
+        ```
+        """
         mask = await client.symbols.objc_debug_autoreleasepoolpage_ptr_mask.getindex(0)
         pool = cls(client, address, mask)
         await pool.refresh()
@@ -58,6 +70,14 @@ class AutoreleasePool(UserList[DarwinSymbolT], ClientBound["DarwinClient[DarwinS
     async def refresh(self) -> None:
         """
         refresh the content of of the `AutoreleasePool` object to reflect the current state of the actual pool
+
+        ```python
+        async with await p.create_autorelease_pool_ctx() as ctx:
+            pool = await ctx.get_autorelease_pool()
+            await p.cf("temp")
+            await pool.refresh()
+            print(len(pool))  # 1
+        ```
         """
         self.clear()
         await get_autorelease_pool_end(self._client)  # to solve autorelease pool bug
@@ -89,6 +109,17 @@ class AutoreleasePool(UserList[DarwinSymbolT], ClientBound["DarwinClient[DarwinS
         return f"<{self.__class__.__name__} {hex(self.address)} contains {len(self)} objects>"
 
     async def display(self) -> str:
+        """Describe the pool: a header line, then one line per object with its index, address and class name.
+
+        ```python
+        async with await p.create_autorelease_pool_ctx() as ctx:
+            await p.cf("temp")
+            pool = await ctx.get_autorelease_pool()
+            print(await pool.display())
+        # AutoreleasePool 0xad90803e8:
+        # #0:     0xad908c0f0     __NSCFString
+        ```
+        """
         output = f"{self.__class__.__name__} {hex(self.address)}:\n"
         for idx, sym in enumerate(self):
             class_name = await (await self._client.symbols.class_getName(await sym.objc_call("class"))).peek_str()
@@ -111,6 +142,11 @@ class AutorelesePoolCtx(ClientBound[DarwinClientT_co]):
 
     On enter: creates a new pool.
     On exit: drains (releases) the pool.
+
+    ```python
+    async with await p.create_autorelease_pool_ctx() as ctx:
+        await p.cf("temp")  # autoreleased objects created here are released when the block ends
+    ```
     """
 
     def __init__(self, client: DarwinClientT_co) -> None:
@@ -147,6 +183,15 @@ class AutorelesePoolCtx(ClientBound[DarwinClientT_co]):
     async def drain(self) -> None:
         """
         Drain (release) the current autorelease pool if it exists, then clear it.
+
+        Leaving the `async with` block calls it; call it yourself to drain earlier.
+
+        ```python
+        async with await p.create_autorelease_pool_ctx() as ctx:
+            await p.cf("temp")
+            await ctx.drain()
+            print(await ctx.get_autorelease_pool())  # None
+        ```
         """
         if self._pool is not None:
             await self._client.symbols.objc_autoreleasePoolPop(self._pool)
@@ -155,6 +200,16 @@ class AutorelesePoolCtx(ClientBound[DarwinClientT_co]):
     async def get_autorelease_pool(self) -> AutoreleasePool | None:
         """
         Return an `AutoreleasePool` object representing the current pool.
+
+        The result is a list of the objects in the pool, as symbols.
+
+        ```python
+        async with await p.create_autorelease_pool_ctx() as ctx:
+            await p.cf("temp")
+            pool = await ctx.get_autorelease_pool()
+            print(pool)  # <AutoreleasePool 0x7689010058 contains 1 objects>
+            print(await pool[0].objc_call("length"))  # 0x4
+        ```
 
         :return: `AutoreleasePool` instance if pool is initialized, else None
         """
