@@ -12,34 +12,71 @@ Bases: `Fs['DarwinClient[DarwinSymbolT_co]']`, `Generic[DarwinSymbolT_co]`
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
 
-```
+````
 class DarwinFs(Fs["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
     async def stat(self, path: str | PurePath) -> stat64:
-        """Return stat64 info for a remote path."""
+        """Return stat64 info for a remote path.
+
+        ```python
+        st = p.fs.stat("/tmp/demo/hello.txt")
+        print(st.st_size, st.st_uid, oct(st.st_mode))  # 11 0 0o100755
+        ```
+        """
         return await do_stat(self._client, "stat64", path)
 
     async def lstat(self, path: str | PurePath) -> stat64:
-        """Return lstat64 info for a remote path (does not follow symlinks)."""
+        """Return lstat64 info for a remote path (does not follow symlinks).
+
+        ```python
+        oct(p.fs.lstat("/tmp/demo/link").st_mode)  # '0o120755', the symlink
+        oct(p.fs.stat("/tmp/demo/link").st_mode)  # '0o100755', the file it points to
+        ```
+        """
         return await do_stat(self._client, "lstat64", path)
 
     async def fstat(self, fd: int) -> stat64:
-        """Return stat64 info for a remote file descriptor."""
+        """Return stat64 info for a remote file descriptor.
+
+        ```python
+        f = p.fs.open("/tmp/demo/hello.txt", "r")
+        p.fs.fstat(f.fd).st_size  # 11
+        f.deallocate()
+        ```
+        """
         return await do_stat(self._client, "fstat64", fd)
 
     async def setxattr(self, path: str | PurePath, name: str, value: bytes) -> None:
-        """set an extended attribute value"""
+        """set an extended attribute value
+
+        ```python
+        p.fs.setxattr("/tmp/demo/hello.txt", "com.example.tag", b"blue")
+        ```
+        """
         count = (await self._client.symbols.setxattr(path, name, value, len(value), 0, 0)).c_int64
         if count == -1:
             await self._client.raise_errno_exception(f"failed to setxattr(): {path}")
 
     async def removexattr(self, path: str | PurePath, name: str) -> None:
-        """remove an extended attribute value"""
+        """remove an extended attribute value
+
+        ```python
+        p.fs.setxattr("/tmp/demo/hello.txt", "com.example.tag", b"blue")
+        p.fs.removexattr("/tmp/demo/hello.txt", "com.example.tag")
+        p.fs.listxattr("/tmp/demo/hello.txt")  # []
+        ```
+        """
         count = (await self._client.symbols.removexattr(path, name, 0)).c_int64
         if count == -1:
             await self._client.raise_errno_exception(f"failed to removexattr(): {path}")
 
     async def listxattr(self, path: str | PurePath) -> list[str]:
-        """list extended attribute names"""
+        """list extended attribute names
+
+        ```python
+        p.fs.setxattr("/tmp/demo/hello.txt", "com.example.tag", b"blue")
+        p.fs.listxattr("/tmp/demo/hello.txt")  # ['com.example.tag']
+        ```
+        """
         max_buf_len = 1024
         async with self._client.safe_malloc(max_buf_len) as xattributes_names:
             count = (await self._client.symbols.listxattr(path, xattributes_names, max_buf_len, 0)).c_int64
@@ -48,7 +85,13 @@ class DarwinFs(Fs["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
             return [s.decode() for s in (await xattributes_names.peek(count)).split(b"\x00")[:-1]]
 
     async def getxattr(self, path: str | PurePath, name: str) -> bytes:
-        """get an extended attribute value"""
+        """get an extended attribute value
+
+        ```python
+        p.fs.setxattr("/tmp/demo/hello.txt", "com.example.tag", b"blue")
+        p.fs.getxattr("/tmp/demo/hello.txt", "com.example.tag")  # b'blue'
+        ```
+        """
         max_buf_len = 1024
         async with self._client.safe_malloc(max_buf_len) as value:
             count = (await self._client.symbols.getxattr(path, name, value, max_buf_len, 0, 0)).c_int64
@@ -57,20 +100,40 @@ class DarwinFs(Fs["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
             return await value.peek(count)
 
     async def dictxattr(self, path: str | PurePath) -> dict[str, bytes]:
-        """get a dictionary of all extended attributes"""
+        """get a dictionary of all extended attributes
+
+        ```python
+        p.fs.setxattr("/tmp/demo/hello.txt", "com.example.tag", b"blue")
+        p.fs.dictxattr("/tmp/demo/hello.txt")  # {'com.example.tag': b'blue'}
+        ```
+        """
         result = {}
         for k in await self.listxattr(path):
             result[k] = await self.getxattr(path, k)
         return result
 
     async def statfs(self, path: str | PurePath) -> statfs64:
+        """Return the statfs of the filesystem that holds `path`.
+
+        ```python
+        info = p.fs.statfs("/tmp/demo")
+        print(info.f_fstypename, info.f_mntonname, info.f_bavail * info.f_bsize)  # apfs /private/var 8652562432
+        ```
+        """
         async with self._client.safe_malloc(statfs64.SIZE) as buf:
             if await self._client.symbols.statfs64(path, buf) != 0:
                 await self._client.raise_errno_exception(f"statfs failed for: {path}")
             return await buf.parse(statfs64)
 
     async def entitlements(self, path: str | PurePath) -> dict:
-        """Return the entitlements a binary or bundle is signed with ({} if it has none)."""
+        """Return the entitlements a binary or bundle is signed with ({} if it has none).
+
+        ```python
+        entitlements = p.fs.entitlements("/usr/libexec/trustd")
+        entitlements["com.apple.private.necp.match"]  # True
+        p.fs.entitlements("/tmp/demo/hello.txt")  # {}
+        ```
+        """
         path = str(path)
         symbols = self._client.symbols
         url = await symbols.CFURLCreateFromFileSystemRepresentation(0, path, len(path.encode()), 0)
@@ -94,7 +157,13 @@ class DarwinFs(Fs["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
                         await symbols.CFRelease(ref)
 
     async def mounts(self) -> list[statfs64]:
-        """Return the statfs of every mounted filesystem."""
+        """Return the statfs of every mounted filesystem.
+
+        ```python
+        for mount in p.fs.mounts():
+            print(mount.f_mntfromname, mount.f_mntonname, mount.f_fstypename)  # /dev/disk1s1 / apfs
+        ```
+        """
         count = (await self._client.symbols.getfsstat64(0, 0, MNT_NOWAIT)).c_int32 + 8  # slack for new mounts
         size = count * statfs64.SIZE
         async with self._client.safe_malloc(size) as buf:
@@ -104,30 +173,60 @@ class DarwinFs(Fs["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
             return Array(statfs64, count).parse(await buf.peek(count * statfs64.SIZE))
 
     async def clonefile(self, src: str | PurePath, dst: str | PurePath, flags: int = 0) -> None:
-        """Create `dst` as a copy-on-write clone of `src` (same APFS volume only)."""
+        """Create `dst` as a copy-on-write clone of `src` (same APFS volume only).
+
+        ```python
+        p.fs.clonefile("/tmp/demo/hello.txt", "/tmp/demo/clone.txt")
+        p.fs.read_file("/tmp/demo/clone.txt")  # b'hello world'
+        ```
+        """
         if (await self._client.symbols.clonefile(src, dst, flags)).c_int32 != 0:
             await self._client.raise_errno_exception(f"clonefile failed: {src} -> {dst}")
 
     async def copyfile(self, src: str | PurePath, dst: str | PurePath, flags: int = COPYFILE_ALL) -> None:
-        """Copy `src` to `dst` on the remote, with its metadata. See COPYFILE_* for `flags`."""
+        """Copy `src` to `dst` on the remote, with its metadata. See COPYFILE_* for `flags`.
+
+        ```python
+        p.fs.copyfile("/tmp/demo/sub", "/tmp/demo/sub-copy", COPYFILE_ALL | COPYFILE_RECURSIVE)
+        p.fs.listdir("/tmp/demo/sub-copy")  # ['inner.txt']
+        ```
+        """
         if (await self._client.symbols.copyfile(src, dst, 0, flags)).c_int32 != 0:
             await self._client.raise_errno_exception(f"copyfile failed: {src} -> {dst}")
 
     async def get_protection_class(self, path: str | PurePath) -> int:
-        """Return the data protection class of a file (1 is class A, 2 is B, ...)."""
+        """Return the data protection class of a file (1 is class A, 2 is B, ...).
+
+        ```python
+        p.fs.get_protection_class("/tmp/demo/hello.txt")  # 4 (class D) for a new file in /tmp on iOS
+        ```
+        """
         async with await self.open(path, "r") as f:
             return await f.fcntl(F_GETPROTECTIONCLASS)
 
     async def set_protection_class(self, path: str | PurePath, protection_class: int) -> None:
-        """Set the data protection class of a file."""
+        """Set the data protection class of a file.
+
+        ```python
+        p.fs.set_protection_class("/tmp/demo/hello.txt", 3)
+        p.fs.get_protection_class("/tmp/demo/hello.txt")  # 3
+        ```
+        """
         async with await self.open(path, "r") as f:
             await f.fcntl(F_SETPROTECTIONCLASS, protection_class)
 
     async def chflags(self, path: str | PurePath, flags: int = 0) -> None:
-        """Set BSD file flags on a remote path."""
+        """Set BSD file flags on a remote path.
+
+        ```python
+        p.fs.chflags("/tmp/demo/hello.txt", UF_HIDDEN)
+        p.fs.stat("/tmp/demo/hello.txt").st_flags == UF_HIDDEN  # True
+        p.fs.chflags("/tmp/demo/hello.txt")  # clear the flags again
+        ```
+        """
         if (await self._client.symbols.chflags(path, flags)) != 0:
             await self._client.raise_errno_exception(f"chflags failed for: {path}")
-```
+````
 
 #### stat
 
@@ -137,13 +236,24 @@ stat(path: str | PurePath) -> stat64
 
 Return stat64 info for a remote path.
 
+```
+st = p.fs.stat("/tmp/demo/hello.txt")
+print(st.st_size, st.st_uid, oct(st.st_mode))  # 11 0 0o100755
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
 
-```
+````
 async def stat(self, path: str | PurePath) -> stat64:
-    """Return stat64 info for a remote path."""
+    """Return stat64 info for a remote path.
+
+    ```python
+    st = p.fs.stat("/tmp/demo/hello.txt")
+    print(st.st_size, st.st_uid, oct(st.st_mode))  # 11 0 0o100755
+    ```
+    """
     return await do_stat(self._client, "stat64", path)
-```
+````
 
 #### lstat
 
@@ -153,13 +263,24 @@ lstat(path: str | PurePath) -> stat64
 
 Return lstat64 info for a remote path (does not follow symlinks).
 
+```
+oct(p.fs.lstat("/tmp/demo/link").st_mode)  # '0o120755', the symlink
+oct(p.fs.stat("/tmp/demo/link").st_mode)  # '0o100755', the file it points to
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
 
-```
+````
 async def lstat(self, path: str | PurePath) -> stat64:
-    """Return lstat64 info for a remote path (does not follow symlinks)."""
+    """Return lstat64 info for a remote path (does not follow symlinks).
+
+    ```python
+    oct(p.fs.lstat("/tmp/demo/link").st_mode)  # '0o120755', the symlink
+    oct(p.fs.stat("/tmp/demo/link").st_mode)  # '0o100755', the file it points to
+    ```
+    """
     return await do_stat(self._client, "lstat64", path)
-```
+````
 
 #### fstat
 
@@ -169,13 +290,26 @@ fstat(fd: int) -> stat64
 
 Return stat64 info for a remote file descriptor.
 
+```
+f = p.fs.open("/tmp/demo/hello.txt", "r")
+p.fs.fstat(f.fd).st_size  # 11
+f.deallocate()
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
 
-```
+````
 async def fstat(self, fd: int) -> stat64:
-    """Return stat64 info for a remote file descriptor."""
+    """Return stat64 info for a remote file descriptor.
+
+    ```python
+    f = p.fs.open("/tmp/demo/hello.txt", "r")
+    p.fs.fstat(f.fd).st_size  # 11
+    f.deallocate()
+    ```
+    """
     return await do_stat(self._client, "fstat64", fd)
-```
+````
 
 #### setxattr
 
@@ -185,15 +319,24 @@ setxattr(path: str | PurePath, name: str, value: bytes) -> None
 
 set an extended attribute value
 
+```
+p.fs.setxattr("/tmp/demo/hello.txt", "com.example.tag", b"blue")
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
 
-```
+````
 async def setxattr(self, path: str | PurePath, name: str, value: bytes) -> None:
-    """set an extended attribute value"""
+    """set an extended attribute value
+
+    ```python
+    p.fs.setxattr("/tmp/demo/hello.txt", "com.example.tag", b"blue")
+    ```
+    """
     count = (await self._client.symbols.setxattr(path, name, value, len(value), 0, 0)).c_int64
     if count == -1:
         await self._client.raise_errno_exception(f"failed to setxattr(): {path}")
-```
+````
 
 #### removexattr
 
@@ -203,15 +346,28 @@ removexattr(path: str | PurePath, name: str) -> None
 
 remove an extended attribute value
 
+```
+p.fs.setxattr("/tmp/demo/hello.txt", "com.example.tag", b"blue")
+p.fs.removexattr("/tmp/demo/hello.txt", "com.example.tag")
+p.fs.listxattr("/tmp/demo/hello.txt")  # []
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
 
-```
+````
 async def removexattr(self, path: str | PurePath, name: str) -> None:
-    """remove an extended attribute value"""
+    """remove an extended attribute value
+
+    ```python
+    p.fs.setxattr("/tmp/demo/hello.txt", "com.example.tag", b"blue")
+    p.fs.removexattr("/tmp/demo/hello.txt", "com.example.tag")
+    p.fs.listxattr("/tmp/demo/hello.txt")  # []
+    ```
+    """
     count = (await self._client.symbols.removexattr(path, name, 0)).c_int64
     if count == -1:
         await self._client.raise_errno_exception(f"failed to removexattr(): {path}")
-```
+````
 
 #### listxattr
 
@@ -221,18 +377,29 @@ listxattr(path: str | PurePath) -> list[str]
 
 list extended attribute names
 
+```
+p.fs.setxattr("/tmp/demo/hello.txt", "com.example.tag", b"blue")
+p.fs.listxattr("/tmp/demo/hello.txt")  # ['com.example.tag']
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
 
-```
+````
 async def listxattr(self, path: str | PurePath) -> list[str]:
-    """list extended attribute names"""
+    """list extended attribute names
+
+    ```python
+    p.fs.setxattr("/tmp/demo/hello.txt", "com.example.tag", b"blue")
+    p.fs.listxattr("/tmp/demo/hello.txt")  # ['com.example.tag']
+    ```
+    """
     max_buf_len = 1024
     async with self._client.safe_malloc(max_buf_len) as xattributes_names:
         count = (await self._client.symbols.listxattr(path, xattributes_names, max_buf_len, 0)).c_int64
         if count == -1:
             await self._client.raise_errno_exception(f"failed to listxattr(): {path}")
         return [s.decode() for s in (await xattributes_names.peek(count)).split(b"\x00")[:-1]]
-```
+````
 
 #### getxattr
 
@@ -242,18 +409,29 @@ getxattr(path: str | PurePath, name: str) -> bytes
 
 get an extended attribute value
 
+```
+p.fs.setxattr("/tmp/demo/hello.txt", "com.example.tag", b"blue")
+p.fs.getxattr("/tmp/demo/hello.txt", "com.example.tag")  # b'blue'
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
 
-```
+````
 async def getxattr(self, path: str | PurePath, name: str) -> bytes:
-    """get an extended attribute value"""
+    """get an extended attribute value
+
+    ```python
+    p.fs.setxattr("/tmp/demo/hello.txt", "com.example.tag", b"blue")
+    p.fs.getxattr("/tmp/demo/hello.txt", "com.example.tag")  # b'blue'
+    ```
+    """
     max_buf_len = 1024
     async with self._client.safe_malloc(max_buf_len) as value:
         count = (await self._client.symbols.getxattr(path, name, value, max_buf_len, 0, 0)).c_int64
         if count == -1:
             await self._client.raise_errno_exception(f"failed to getxattr(): {path}")
         return await value.peek(count)
-```
+````
 
 #### dictxattr
 
@@ -263,16 +441,57 @@ dictxattr(path: str | PurePath) -> dict[str, bytes]
 
 get a dictionary of all extended attributes
 
+```
+p.fs.setxattr("/tmp/demo/hello.txt", "com.example.tag", b"blue")
+p.fs.dictxattr("/tmp/demo/hello.txt")  # {'com.example.tag': b'blue'}
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
 
-```
+````
 async def dictxattr(self, path: str | PurePath) -> dict[str, bytes]:
-    """get a dictionary of all extended attributes"""
+    """get a dictionary of all extended attributes
+
+    ```python
+    p.fs.setxattr("/tmp/demo/hello.txt", "com.example.tag", b"blue")
+    p.fs.dictxattr("/tmp/demo/hello.txt")  # {'com.example.tag': b'blue'}
+    ```
+    """
     result = {}
     for k in await self.listxattr(path):
         result[k] = await self.getxattr(path, k)
     return result
+````
+
+#### statfs
+
 ```
+statfs(path: str | PurePath) -> statfs64
+```
+
+Return the statfs of the filesystem that holds `path`.
+
+```
+info = p.fs.statfs("/tmp/demo")
+print(info.f_fstypename, info.f_mntonname, info.f_bavail * info.f_bsize)  # apfs /private/var 8652562432
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
+
+````
+async def statfs(self, path: str | PurePath) -> statfs64:
+    """Return the statfs of the filesystem that holds `path`.
+
+    ```python
+    info = p.fs.statfs("/tmp/demo")
+    print(info.f_fstypename, info.f_mntonname, info.f_bavail * info.f_bsize)  # apfs /private/var 8652562432
+    ```
+    """
+    async with self._client.safe_malloc(statfs64.SIZE) as buf:
+        if await self._client.symbols.statfs64(path, buf) != 0:
+            await self._client.raise_errno_exception(f"statfs failed for: {path}")
+        return await buf.parse(statfs64)
+````
 
 #### entitlements
 
@@ -282,11 +501,24 @@ entitlements(path: str | PurePath) -> dict
 
 Return the entitlements a binary or bundle is signed with ({} if it has none).
 
+```
+entitlements = p.fs.entitlements("/usr/libexec/trustd")
+entitlements["com.apple.private.necp.match"]  # True
+p.fs.entitlements("/tmp/demo/hello.txt")  # {}
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
 
-```
+````
 async def entitlements(self, path: str | PurePath) -> dict:
-    """Return the entitlements a binary or bundle is signed with ({} if it has none)."""
+    """Return the entitlements a binary or bundle is signed with ({} if it has none).
+
+    ```python
+    entitlements = p.fs.entitlements("/usr/libexec/trustd")
+    entitlements["com.apple.private.necp.match"]  # True
+    p.fs.entitlements("/tmp/demo/hello.txt")  # {}
+    ```
+    """
     path = str(path)
     symbols = self._client.symbols
     url = await symbols.CFURLCreateFromFileSystemRepresentation(0, path, len(path.encode()), 0)
@@ -308,7 +540,7 @@ async def entitlements(self, path: str | PurePath) -> dict:
             for ref in (url, await out.getindex(0), await out.getindex(1)):
                 if ref:
                     await symbols.CFRelease(ref)
-```
+````
 
 #### mounts
 
@@ -318,11 +550,22 @@ mounts() -> list[statfs64]
 
 Return the statfs of every mounted filesystem.
 
+```
+for mount in p.fs.mounts():
+    print(mount.f_mntfromname, mount.f_mntonname, mount.f_fstypename)  # /dev/disk1s1 / apfs
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
 
-```
+````
 async def mounts(self) -> list[statfs64]:
-    """Return the statfs of every mounted filesystem."""
+    """Return the statfs of every mounted filesystem.
+
+    ```python
+    for mount in p.fs.mounts():
+        print(mount.f_mntfromname, mount.f_mntonname, mount.f_fstypename)  # /dev/disk1s1 / apfs
+    ```
+    """
     count = (await self._client.symbols.getfsstat64(0, 0, MNT_NOWAIT)).c_int32 + 8  # slack for new mounts
     size = count * statfs64.SIZE
     async with self._client.safe_malloc(size) as buf:
@@ -330,7 +573,7 @@ async def mounts(self) -> list[statfs64]:
         if count < 0:
             await self._client.raise_errno_exception("getfsstat failed")
         return Array(statfs64, count).parse(await buf.peek(count * statfs64.SIZE))
-```
+````
 
 #### clonefile
 
@@ -340,14 +583,25 @@ clonefile(src: str | PurePath, dst: str | PurePath, flags: int = 0) -> None
 
 Create `dst` as a copy-on-write clone of `src` (same APFS volume only).
 
+```
+p.fs.clonefile("/tmp/demo/hello.txt", "/tmp/demo/clone.txt")
+p.fs.read_file("/tmp/demo/clone.txt")  # b'hello world'
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
 
-```
+````
 async def clonefile(self, src: str | PurePath, dst: str | PurePath, flags: int = 0) -> None:
-    """Create `dst` as a copy-on-write clone of `src` (same APFS volume only)."""
+    """Create `dst` as a copy-on-write clone of `src` (same APFS volume only).
+
+    ```python
+    p.fs.clonefile("/tmp/demo/hello.txt", "/tmp/demo/clone.txt")
+    p.fs.read_file("/tmp/demo/clone.txt")  # b'hello world'
+    ```
+    """
     if (await self._client.symbols.clonefile(src, dst, flags)).c_int32 != 0:
         await self._client.raise_errno_exception(f"clonefile failed: {src} -> {dst}")
-```
+````
 
 #### copyfile
 
@@ -357,14 +611,25 @@ copyfile(src: str | PurePath, dst: str | PurePath, flags: int = COPYFILE_ALL) ->
 
 Copy `src` to `dst` on the remote, with its metadata. See COPYFILE\_\* for `flags`.
 
+```
+p.fs.copyfile("/tmp/demo/sub", "/tmp/demo/sub-copy", COPYFILE_ALL | COPYFILE_RECURSIVE)
+p.fs.listdir("/tmp/demo/sub-copy")  # ['inner.txt']
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
 
-```
+````
 async def copyfile(self, src: str | PurePath, dst: str | PurePath, flags: int = COPYFILE_ALL) -> None:
-    """Copy `src` to `dst` on the remote, with its metadata. See COPYFILE_* for `flags`."""
+    """Copy `src` to `dst` on the remote, with its metadata. See COPYFILE_* for `flags`.
+
+    ```python
+    p.fs.copyfile("/tmp/demo/sub", "/tmp/demo/sub-copy", COPYFILE_ALL | COPYFILE_RECURSIVE)
+    p.fs.listdir("/tmp/demo/sub-copy")  # ['inner.txt']
+    ```
+    """
     if (await self._client.symbols.copyfile(src, dst, 0, flags)).c_int32 != 0:
         await self._client.raise_errno_exception(f"copyfile failed: {src} -> {dst}")
-```
+````
 
 #### get_protection_class
 
@@ -374,14 +639,23 @@ get_protection_class(path: str | PurePath) -> int
 
 Return the data protection class of a file (1 is class A, 2 is B, ...).
 
+```
+p.fs.get_protection_class("/tmp/demo/hello.txt")  # 4 (class D) for a new file in /tmp on iOS
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
 
-```
+````
 async def get_protection_class(self, path: str | PurePath) -> int:
-    """Return the data protection class of a file (1 is class A, 2 is B, ...)."""
+    """Return the data protection class of a file (1 is class A, 2 is B, ...).
+
+    ```python
+    p.fs.get_protection_class("/tmp/demo/hello.txt")  # 4 (class D) for a new file in /tmp on iOS
+    ```
+    """
     async with await self.open(path, "r") as f:
         return await f.fcntl(F_GETPROTECTIONCLASS)
-```
+````
 
 #### set_protection_class
 
@@ -391,14 +665,25 @@ set_protection_class(path: str | PurePath, protection_class: int) -> None
 
 Set the data protection class of a file.
 
+```
+p.fs.set_protection_class("/tmp/demo/hello.txt", 3)
+p.fs.get_protection_class("/tmp/demo/hello.txt")  # 3
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
 
-```
+````
 async def set_protection_class(self, path: str | PurePath, protection_class: int) -> None:
-    """Set the data protection class of a file."""
+    """Set the data protection class of a file.
+
+    ```python
+    p.fs.set_protection_class("/tmp/demo/hello.txt", 3)
+    p.fs.get_protection_class("/tmp/demo/hello.txt")  # 3
+    ```
+    """
     async with await self.open(path, "r") as f:
         await f.fcntl(F_SETPROTECTIONCLASS, protection_class)
-```
+````
 
 #### chflags
 
@@ -408,14 +693,27 @@ chflags(path: str | PurePath, flags: int = 0) -> None
 
 Set BSD file flags on a remote path.
 
+```
+p.fs.chflags("/tmp/demo/hello.txt", UF_HIDDEN)
+p.fs.stat("/tmp/demo/hello.txt").st_flags == UF_HIDDEN  # True
+p.fs.chflags("/tmp/demo/hello.txt")  # clear the flags again
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
 
-```
+````
 async def chflags(self, path: str | PurePath, flags: int = 0) -> None:
-    """Set BSD file flags on a remote path."""
+    """Set BSD file flags on a remote path.
+
+    ```python
+    p.fs.chflags("/tmp/demo/hello.txt", UF_HIDDEN)
+    p.fs.stat("/tmp/demo/hello.txt").st_flags == UF_HIDDEN  # True
+    p.fs.chflags("/tmp/demo/hello.txt")  # clear the flags again
+    ```
+    """
     if (await self._client.symbols.chflags(path, flags)) != 0:
         await self._client.raise_errno_exception(f"chflags failed for: {path}")
-```
+````
 
 ### do_stat
 
@@ -449,7 +747,7 @@ Network utils
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/network.py`
 
-```
+````
 class DarwinNetwork(Network["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
     """Network utils"""
 
@@ -489,7 +787,14 @@ class DarwinNetwork(Network["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSym
         return messages
 
     async def routes(self, family: int = AF_INET) -> list[Route]:
-        """Return the routing table for an address family. `netmask` is None for host routes."""
+        """Return the routing table for an address family. `netmask` is None for host routes.
+
+        ```python
+        for route in p.network.routes():
+            print(route.destination, route.gateway, route.netmask, route.interface)  # 0.0.0.0 192.168.64.1 0.0.0.0 en0
+        p.network.routes(AF_INET6)
+        ```
+        """
         names = {stats.index: stats.name for stats in await self.interface_stats()}
         routes = []
         for index, flags, addresses in await self._route_messages(family, NET_RT_DUMP, 0):
@@ -509,14 +814,25 @@ class DarwinNetwork(Network["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSym
         return routes
 
     async def default_gateway(self) -> str | None:
-        """Return the IPv4 default gateway, or None if there is no default route."""
+        """Return the IPv4 default gateway, or None if there is no default route.
+
+        ```python
+        p.network.default_gateway()  # '192.168.64.1'
+        ```
+        """
         for route in await self.routes():
             if route.flags & RTF_GATEWAY and route.destination == "0.0.0.0" and route.netmask == "0.0.0.0":
                 return route.gateway
         return None
 
     async def arp_table(self) -> list[Neighbor]:
-        """Return the IPv4 neighbours the target knows. `mac` is None for an unresolved entry."""
+        """Return the IPv4 neighbours the target knows. `mac` is None for an unresolved entry.
+
+        ```python
+        for neighbor in p.network.arp_table():
+            print(neighbor.address, neighbor.mac, neighbor.interface)
+        ```
+        """
         names = {stats.index: stats.name for stats in await self.interface_stats()}
         neighbors = []
         for _, _, addresses in await self._route_messages(AF_INET, NET_RT_FLAGS, RTF_LLINFO):
@@ -536,7 +852,13 @@ class DarwinNetwork(Network["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSym
         return neighbors
 
     async def interface_stats(self) -> list[InterfaceStats]:
-        """Return the MTU, flags and packet/byte counters of every interface."""
+        """Return the MTU, flags and packet/byte counters of every interface.
+
+        ```python
+        for stats in p.network.interface_stats():
+            print(stats.name, stats.mtu, stats.ibytes, stats.obytes)  # lo0 16384 23205313 23205313
+        ```
+        """
         results = []
         data = await self._route_sysctl(0, NET_RT_IFLIST2, 0)
         offset = 0
@@ -556,11 +878,21 @@ class DarwinNetwork(Network["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSym
         return results
 
     async def proxy_settings(self) -> dict:
-        """Get proxy settings"""
+        """Get proxy settings
+
+        ```python
+        p.network.proxy_settings()  # {'FTPPassive': 1, 'ExceptionsList': ['*.local', '169.254/16'], ...}
+        ```
+        """
         return await (await self._client.symbols.CFNetworkCopySystemProxySettings()).py(dict)
 
     async def set_http_proxy(self, ip: str, port: int) -> None:
-        """Set http proxy"""
+        """Set http proxy
+
+        ```python
+        p.network.set_http_proxy("192.168.1.10", 8080)
+        ```
+        """
         async with await self._client.preferences.sc.open(SYSTEM_CONFIGURATION_PLIST) as config:
             await config.set(
                 "Proxies",
@@ -578,13 +910,23 @@ class DarwinNetwork(Network["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSym
         await (await self._client.processes.get_by_basename("configd")).kill(SIGKILL)
 
     async def remove_http_proxy(self) -> None:
-        """Remove http proxy settings"""
+        """Remove http proxy settings
+
+        ```python
+        p.network.remove_http_proxy()
+        ```
+        """
         async with await self._client.preferences.sc.open(SYSTEM_CONFIGURATION_PLIST) as config:
             await config.remove("Proxies")
         await (await self._client.processes.get_by_basename("configd")).kill(SIGKILL)
 
     async def remove_certificate_pinning(self) -> None:
-        """Remove pinning rules from trustd"""
+        """Remove pinning rules from trustd
+
+        ```python
+        p.network.remove_certificate_pinning()
+        ```
+        """
         async with self._client.fs.remote_file(PINNING_RULED_DB) as local_db_file:
             # truncate pinning rules
             conn = sqlite3.connect(local_db_file)
@@ -600,7 +942,12 @@ class DarwinNetwork(Network["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSym
         await self.kill_trustd()
 
     async def restore_certificate_pinning(self) -> None:
-        """Restore pinning rules from trustd"""
+        """Restore pinning rules from trustd
+
+        ```python
+        p.network.restore_certificate_pinning()
+        ```
+        """
         if await self._client.fs.accessible(PINNING_RULED_DB):
             await self._client.fs.remove(PINNING_RULED_DB)
 
@@ -608,15 +955,25 @@ class DarwinNetwork(Network["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSym
         await self.kill_trustd()
 
     async def kill_trustd(self) -> None:
-        """Kill trustd processes"""
+        """Kill trustd processes
+
+        ```python
+        p.network.kill_trustd()
+        ```
+        """
         for process in await self._client.processes.list():
             if await type(process).basename(process) == "trustd":
                 await process.kill(SIGKILL)
 
     async def flush_dns(self) -> None:
-        """Flush DNS cache"""
+        """Flush DNS cache
+
+        ```python
+        p.network.flush_dns()
+        ```
+        """
         await (await self._client.processes.get_by_basename("mDNSResponder")).kill(SIGKILL)
-```
+````
 
 #### routes
 
@@ -626,11 +983,24 @@ routes(family: int = AF_INET) -> list[Route]
 
 Return the routing table for an address family. `netmask` is None for host routes.
 
+```
+for route in p.network.routes():
+    print(route.destination, route.gateway, route.netmask, route.interface)  # 0.0.0.0 192.168.64.1 0.0.0.0 en0
+p.network.routes(AF_INET6)
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/network.py`
 
-```
+````
 async def routes(self, family: int = AF_INET) -> list[Route]:
-    """Return the routing table for an address family. `netmask` is None for host routes."""
+    """Return the routing table for an address family. `netmask` is None for host routes.
+
+    ```python
+    for route in p.network.routes():
+        print(route.destination, route.gateway, route.netmask, route.interface)  # 0.0.0.0 192.168.64.1 0.0.0.0 en0
+    p.network.routes(AF_INET6)
+    ```
+    """
     names = {stats.index: stats.name for stats in await self.interface_stats()}
     routes = []
     for index, flags, addresses in await self._route_messages(family, NET_RT_DUMP, 0):
@@ -648,7 +1018,7 @@ async def routes(self, family: int = AF_INET) -> list[Route]:
             )
         )
     return routes
-```
+````
 
 #### default_gateway
 
@@ -658,16 +1028,25 @@ default_gateway() -> str | None
 
 Return the IPv4 default gateway, or None if there is no default route.
 
+```
+p.network.default_gateway()  # '192.168.64.1'
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/network.py`
 
-```
+````
 async def default_gateway(self) -> str | None:
-    """Return the IPv4 default gateway, or None if there is no default route."""
+    """Return the IPv4 default gateway, or None if there is no default route.
+
+    ```python
+    p.network.default_gateway()  # '192.168.64.1'
+    ```
+    """
     for route in await self.routes():
         if route.flags & RTF_GATEWAY and route.destination == "0.0.0.0" and route.netmask == "0.0.0.0":
             return route.gateway
     return None
-```
+````
 
 #### arp_table
 
@@ -677,11 +1056,22 @@ arp_table() -> list[Neighbor]
 
 Return the IPv4 neighbours the target knows. `mac` is None for an unresolved entry.
 
+```
+for neighbor in p.network.arp_table():
+    print(neighbor.address, neighbor.mac, neighbor.interface)
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/network.py`
 
-```
+````
 async def arp_table(self) -> list[Neighbor]:
-    """Return the IPv4 neighbours the target knows. `mac` is None for an unresolved entry."""
+    """Return the IPv4 neighbours the target knows. `mac` is None for an unresolved entry.
+
+    ```python
+    for neighbor in p.network.arp_table():
+        print(neighbor.address, neighbor.mac, neighbor.interface)
+    ```
+    """
     names = {stats.index: stats.name for stats in await self.interface_stats()}
     neighbors = []
     for _, _, addresses in await self._route_messages(AF_INET, NET_RT_FLAGS, RTF_LLINFO):
@@ -699,7 +1089,7 @@ async def arp_table(self) -> list[Neighbor]:
             )
         )
     return neighbors
-```
+````
 
 #### interface_stats
 
@@ -709,11 +1099,22 @@ interface_stats() -> list[InterfaceStats]
 
 Return the MTU, flags and packet/byte counters of every interface.
 
+```
+for stats in p.network.interface_stats():
+    print(stats.name, stats.mtu, stats.ibytes, stats.obytes)  # lo0 16384 23205313 23205313
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/network.py`
 
-```
+````
 async def interface_stats(self) -> list[InterfaceStats]:
-    """Return the MTU, flags and packet/byte counters of every interface."""
+    """Return the MTU, flags and packet/byte counters of every interface.
+
+    ```python
+    for stats in p.network.interface_stats():
+        print(stats.name, stats.mtu, stats.ibytes, stats.obytes)  # lo0 16384 23205313 23205313
+    ```
+    """
     results = []
     data = await self._route_sysctl(0, NET_RT_IFLIST2, 0)
     offset = 0
@@ -731,7 +1132,7 @@ async def interface_stats(self) -> list[InterfaceStats]:
             )
         offset += length
     return results
-```
+````
 
 #### proxy_settings
 
@@ -741,13 +1142,22 @@ proxy_settings() -> dict
 
 Get proxy settings
 
+```
+p.network.proxy_settings()  # {'FTPPassive': 1, 'ExceptionsList': ['*.local', '169.254/16'], ...}
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/network.py`
 
-```
+````
 async def proxy_settings(self) -> dict:
-    """Get proxy settings"""
+    """Get proxy settings
+
+    ```python
+    p.network.proxy_settings()  # {'FTPPassive': 1, 'ExceptionsList': ['*.local', '169.254/16'], ...}
+    ```
+    """
     return await (await self._client.symbols.CFNetworkCopySystemProxySettings()).py(dict)
-```
+````
 
 #### set_http_proxy
 
@@ -757,11 +1167,20 @@ set_http_proxy(ip: str, port: int) -> None
 
 Set http proxy
 
+```
+p.network.set_http_proxy("192.168.1.10", 8080)
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/network.py`
 
-```
+````
 async def set_http_proxy(self, ip: str, port: int) -> None:
-    """Set http proxy"""
+    """Set http proxy
+
+    ```python
+    p.network.set_http_proxy("192.168.1.10", 8080)
+    ```
+    """
     async with await self._client.preferences.sc.open(SYSTEM_CONFIGURATION_PLIST) as config:
         await config.set(
             "Proxies",
@@ -777,7 +1196,7 @@ async def set_http_proxy(self, ip: str, port: int) -> None:
             },
         )
     await (await self._client.processes.get_by_basename("configd")).kill(SIGKILL)
-```
+````
 
 #### remove_http_proxy
 
@@ -787,15 +1206,24 @@ remove_http_proxy() -> None
 
 Remove http proxy settings
 
+```
+p.network.remove_http_proxy()
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/network.py`
 
-```
+````
 async def remove_http_proxy(self) -> None:
-    """Remove http proxy settings"""
+    """Remove http proxy settings
+
+    ```python
+    p.network.remove_http_proxy()
+    ```
+    """
     async with await self._client.preferences.sc.open(SYSTEM_CONFIGURATION_PLIST) as config:
         await config.remove("Proxies")
     await (await self._client.processes.get_by_basename("configd")).kill(SIGKILL)
-```
+````
 
 #### remove_certificate_pinning
 
@@ -805,11 +1233,20 @@ remove_certificate_pinning() -> None
 
 Remove pinning rules from trustd
 
+```
+p.network.remove_certificate_pinning()
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/network.py`
 
-```
+````
 async def remove_certificate_pinning(self) -> None:
-    """Remove pinning rules from trustd"""
+    """Remove pinning rules from trustd
+
+    ```python
+    p.network.remove_certificate_pinning()
+    ```
+    """
     async with self._client.fs.remote_file(PINNING_RULED_DB) as local_db_file:
         # truncate pinning rules
         conn = sqlite3.connect(local_db_file)
@@ -823,7 +1260,7 @@ async def remove_certificate_pinning(self) -> None:
 
     # restart trustd for changes to take affect
     await self.kill_trustd()
-```
+````
 
 #### restore_certificate_pinning
 
@@ -833,17 +1270,26 @@ restore_certificate_pinning() -> None
 
 Restore pinning rules from trustd
 
+```
+p.network.restore_certificate_pinning()
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/network.py`
 
-```
+````
 async def restore_certificate_pinning(self) -> None:
-    """Restore pinning rules from trustd"""
+    """Restore pinning rules from trustd
+
+    ```python
+    p.network.restore_certificate_pinning()
+    ```
+    """
     if await self._client.fs.accessible(PINNING_RULED_DB):
         await self._client.fs.remove(PINNING_RULED_DB)
 
     # Upon startup trustd to reloads pinning rules from the last MobileAsset
     await self.kill_trustd()
-```
+````
 
 #### kill_trustd
 
@@ -853,15 +1299,24 @@ kill_trustd() -> None
 
 Kill trustd processes
 
+```
+p.network.kill_trustd()
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/network.py`
 
-```
+````
 async def kill_trustd(self) -> None:
-    """Kill trustd processes"""
+    """Kill trustd processes
+
+    ```python
+    p.network.kill_trustd()
+    ```
+    """
     for process in await self._client.processes.list():
         if await type(process).basename(process) == "trustd":
             await process.kill(SIGKILL)
-```
+````
 
 #### flush_dns
 
@@ -871,13 +1326,22 @@ flush_dns() -> None
 
 Flush DNS cache
 
+```
+p.network.flush_dns()
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/network.py`
 
-```
+````
 async def flush_dns(self) -> None:
-    """Flush DNS cache"""
+    """Flush DNS cache
+
+    ```python
+    p.network.flush_dns()
+    ```
+    """
     await (await self._client.processes.get_by_basename("mDNSResponder")).kill(SIGKILL)
-```
+````
 
 ## DNS
 
@@ -893,7 +1357,7 @@ A resource record held in mDNSResponder's cache.
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/dns.py`
 
-```
+````
 @dataclasses.dataclass
 class DnsCacheRecord:
     """A resource record held in mDNSResponder's cache."""
@@ -918,12 +1382,24 @@ class DnsCacheRecord:
 
     @property
     def display_name(self) -> str:
-        """The owner name with mDNSResponder's escapes decoded."""
+        """The owner name with mDNSResponder's escapes decoded.
+
+        ```python
+        record = p.dns.cache().find("time.apple.com")[0]
+        record.display_name  # 'time.apple.com.'
+        ```
+        """
         return "<private>" if self.name is None else _unescape(self.name)
 
     @property
     def display_data(self) -> str:
-        """The record data with mDNSResponder's escapes decoded."""
+        """The record data with mDNSResponder's escapes decoded.
+
+        ```python
+        record = p.dns.cache().find("time.apple.com")[0]
+        record.display_data  # e.g. 'time.g.aaplimg.com.'
+        ```
+        """
         if self.negative:
             return "<no such record>"
         return "<private>" if self.rdata is None else _unescape(self.rdata)
@@ -933,7 +1409,7 @@ class DnsCacheRecord:
             f"{self.display_name} {self.type} {self.display_data} "
             f"(ttl={self.ttl}, {self.interface or 'unicast'}, {self.kind})"
         )
-```
+````
 
 #### display_name
 
@@ -943,6 +1419,11 @@ display_name: str
 
 The owner name with mDNSResponder's escapes decoded.
 
+```
+record = p.dns.cache().find("time.apple.com")[0]
+record.display_name  # 'time.apple.com.'
+```
+
 #### display_data
 
 ```
@@ -951,13 +1432,18 @@ display_data: str
 
 The record data with mDNSResponder's escapes decoded.
 
+```
+record = p.dns.cache().find("time.apple.com")[0]
+record.display_data  # e.g. 'time.g.aaplimg.com.'
+```
+
 ### DnsCache
 
 A snapshot of mDNSResponder's DNS cache. Prints as a table.
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/dns.py`
 
-```
+````
 @dataclasses.dataclass
 class DnsCache:
     """A snapshot of mDNSResponder's DNS cache. Prints as a table."""
@@ -973,6 +1459,11 @@ class DnsCache:
     def find(self, name: str) -> list[DnsCacheRecord]:
         """
         Get the cached records of a name.
+
+        ```python
+        cache = p.dns.cache()
+        cache.find("apple.com")  # [DnsCacheRecord(name='apple.com.', ...), ...]
+        ```
 
         :param name: owner name; case-insensitive and the trailing dot is optional
         """
@@ -1010,7 +1501,7 @@ class DnsCache:
 
     def _repr_pretty_(self, printer: Any, cycle: bool) -> None:
         printer.text(str(self))
-```
+````
 
 #### find
 
@@ -1020,6 +1511,11 @@ find(name: str) -> list[DnsCacheRecord]
 
 Get the cached records of a name.
 
+```
+cache = p.dns.cache()
+cache.find("apple.com")  # [DnsCacheRecord(name='apple.com.', ...), ...]
+```
+
 Parameters:
 
 | Name   | Type  | Description                                                   | Default    |
@@ -1028,16 +1524,21 @@ Parameters:
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/dns.py`
 
-```
+````
 def find(self, name: str) -> list[DnsCacheRecord]:
     """
     Get the cached records of a name.
+
+    ```python
+    cache = p.dns.cache()
+    cache.find("apple.com")  # [DnsCacheRecord(name='apple.com.', ...), ...]
+    ```
 
     :param name: owner name; case-insensitive and the trailing dot is optional
     """
     name = _normalize(name)
     return [record for record in self.records if record.name is not None and _normalize(record.name) == name]
-```
+````
 
 ### DnsStateDump
 
@@ -1047,7 +1548,7 @@ An mDNSResponder state dump. Prints as plain text and splits into its "---- Titl
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/dns.py`
 
-```
+````
 class DnsStateDump(str):
     """An mDNSResponder state dump. Prints as plain text and splits into its "---- Title ----" sections."""
 
@@ -1055,7 +1556,13 @@ class DnsStateDump(str):
     _LOG_BOUNDARY = re.compile(r"^-+\s*(BEGIN|END) STATE LOG\s*-+")
 
     def sections(self) -> dict[str, str]:
-        """Get the dump's sections as {title: body}, e.g. "Cache", "Questions" or "DNS Services"."""
+        """Get the dump's sections as {title: body}, e.g. "Cache", "Questions" or "DNS Services".
+
+        ```python
+        dump = p.dns.state_dump()
+        dump.sections().keys()
+        ```
+        """
         sections: dict[str, list[str]] = {}
         body = None
         for line in self.splitlines():
@@ -1071,6 +1578,11 @@ class DnsStateDump(str):
         """
         Get a section's body.
 
+        ```python
+        dump = p.dns.state_dump()
+        print(dump.section("DNS Services"))
+        ```
+
         :param title: section title, case-insensitive
         :raises KeyError: if there is no such section
         """
@@ -1082,7 +1594,7 @@ class DnsStateDump(str):
 
     def _repr_pretty_(self, printer: Any, cycle: bool) -> None:
         printer.text(str(self))
-```
+````
 
 #### sections
 
@@ -1092,11 +1604,22 @@ sections() -> dict[str, str]
 
 Get the dump's sections as {title: body}, e.g. "Cache", "Questions" or "DNS Services".
 
+```
+dump = p.dns.state_dump()
+dump.sections().keys()
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/dns.py`
 
-```
+````
 def sections(self) -> dict[str, str]:
-    """Get the dump's sections as {title: body}, e.g. "Cache", "Questions" or "DNS Services"."""
+    """Get the dump's sections as {title: body}, e.g. "Cache", "Questions" or "DNS Services".
+
+    ```python
+    dump = p.dns.state_dump()
+    dump.sections().keys()
+    ```
+    """
     sections: dict[str, list[str]] = {}
     body = None
     for line in self.splitlines():
@@ -1107,7 +1630,7 @@ def sections(self) -> dict[str, str]:
         elif body is not None:
             body.append(line)
     return {title: "\n".join(lines) for title, lines in sections.items()}
-```
+````
 
 #### section
 
@@ -1116,6 +1639,11 @@ section(title: str) -> str
 ```
 
 Get a section's body.
+
+```
+dump = p.dns.state_dump()
+print(dump.section("DNS Services"))
+```
 
 Parameters:
 
@@ -1131,10 +1659,15 @@ Raises:
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/dns.py`
 
-```
+````
 def section(self, title: str) -> str:
     """
     Get a section's body.
+
+    ```python
+    dump = p.dns.state_dump()
+    print(dump.section("DNS Services"))
+    ```
 
     :param title: section title, case-insensitive
     :raises KeyError: if there is no such section
@@ -1144,7 +1677,7 @@ def section(self, title: str) -> str:
         return sections[title.lower()]
     except KeyError:
         raise KeyError(f"no such section: {title}; available: {', '.join(self.sections())}") from None
-```
+````
 
 ### DnsRecord
 
@@ -1152,7 +1685,7 @@ A record injected into mDNSResponder by Dns.add() or Dns.update().
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/dns.py`
 
-```
+````
 @dataclasses.dataclass(eq=False)
 class DnsRecord:
     """A record injected into mDNSResponder by Dns.add() or Dns.update()."""
@@ -1165,7 +1698,27 @@ class DnsRecord:
 
     @property
     def type_name(self) -> str:
+        """The record type's name (e.g. "A"), or its number as a string if it has no name in RECORD_TYPES.
+
+        ```python
+        record = p.dns.add("printer.local", "192.168.1.50")
+        record.type_name  # 'A'
+        ```
+        """
         return next((name for name, value in RECORD_TYPES.items() if value == self.type), str(self.type))
+````
+
+#### type_name
+
+```
+type_name: str
+```
+
+The record type's name (e.g. "A"), or its number as a string if it has no name in RECORD_TYPES.
+
+```
+record = p.dns.add("printer.local", "192.168.1.50")
+record.type_name  # 'A'
 ```
 
 ### Dns
@@ -1183,7 +1736,7 @@ Reading needs the state dump enabled once per device, see enable_state_dump().
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/dns.py`
 
-```
+````
 class Dns(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
     """
     mDNSResponder's DNS cache: read it, inject local records into it and flush records from it.
@@ -1206,6 +1759,12 @@ class Dns(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
         """
         Get mDNSResponder's full state dump, like `dns-sd -O`: its cache, questions, registered records, resolver
         configuration and more.
+
+        ```python
+        dump = p.dns.state_dump()
+        dump.sections().keys()
+        print(dump.section("DNS Services"))
+        ```
 
         :param keep_file: keep the file mDNSResponder writes the dump to, under /private/var/log/mDNSResponder
         :raises BadReturnValueError: if mDNSResponder refuses, e.g. because the state dump isn't enabled
@@ -1245,21 +1804,46 @@ class Dns(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
 
         This does what Apple's mDNSResponder logging profile does: it sets EnableStateDump in mDNSResponder's managed
         preferences, then restarts mDNSResponder to apply it (see clear()). The setting persists across reboots.
+
+        ```python
+        p.dns.enable_state_dump()
+        cache = p.dns.cache()
+        ```
         """
         await self._set_state_dump_enabled(True)
 
     async def disable_state_dump(self) -> None:
-        """Undo enable_state_dump(), restarting mDNSResponder (see clear())."""
+        """Undo enable_state_dump(), restarting mDNSResponder (see clear()).
+
+        ```python
+        p.dns.disable_state_dump()
+        ```
+        """
         await self._set_state_dump_enabled(False)
 
     async def cache(self) -> DnsCache:
-        """Get the records in mDNSResponder's DNS cache, with their remaining TTL, interface, data and DNSSEC status."""
+        """Get the records in mDNSResponder's DNS cache, with their remaining TTL, interface, data and DNSSEC status.
+
+        ```python
+        cache = p.dns.cache()
+        cache                        # prints as a table
+        cache.find("apple.com")      # the records of one name
+        for record in cache.records:
+            print(record.name, record.type, record.ttl, record.rdata)
+        ```
+        """
         return parse_dns_cache(await self.state_dump())
 
     def records(self, name: str | None = None) -> list[DnsRecord]:
         """
         Get the records injected by add()/update() that are still registered. They aren't part of cache(), which only
         holds what mDNSResponder learned from the network.
+
+        ```python
+        p.dns.add("printer.local", "192.168.1.50")
+        p.dns.records()  # [DnsRecord(name='printer.local', type=1, ...)]
+        p.dns.records("printer.local")
+        ```
 
         :param name: only get the records of this name
         """
@@ -1282,6 +1866,12 @@ class Dns(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
 
         A name can have several records of the same type. They stay registered until they're removed, or until
         mDNSResponder or rpcserver exits.
+
+        ```python
+        record = p.dns.add("printer.local", "192.168.1.50")          # A
+        p.dns.add("printer.local", "fe80::1", rrtype="AAAA", ttl=60)
+        p.dns.add("_http._tcp.example.com", ["path=/"], rrtype="TXT")
+        ```
 
         :param name: owner name (e.g. "test.local")
         :param rdata: record data, see encode_rdata()
@@ -1326,6 +1916,11 @@ class Dns(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
         """
         Make rdata the only record injected for a name and type: replace the records add()/update() injected for them,
         or inject it if there are none. See add() for the parameters.
+
+        ```python
+        p.dns.add("printer.local", "192.168.1.50")
+        p.dns.update("printer.local", "192.168.1.51")  # replace the A record
+        ```
         """
         rrtype = _record_type(rrtype)
         existing = [record for record in self.records(name) if record.type == rrtype]
@@ -1347,6 +1942,11 @@ class Dns(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
         """
         Remove a record injected by add()/update().
 
+        ```python
+        record = p.dns.add("printer.local", "192.168.1.50")
+        p.dns.remove(record)
+        ```
+
         :raises ArgumentError: if the record isn't registered (anymore)
         """
         # its DNSRecordRef is freed once removed, and must never reach dns_sd again
@@ -1357,7 +1957,12 @@ class Dns(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
         self._records.remove(record)
 
     async def remove_all(self) -> None:
-        """Remove every record injected by add()/update(), leaving the cache as is."""
+        """Remove every record injected by add()/update(), leaving the cache as is.
+
+        ```python
+        p.dns.remove_all()
+        ```
+        """
         if self._connection is not None:
             # mDNSResponder drops a connection's records along with it
             await self._client.symbols.DNSServiceRefDeallocate(self._connection)
@@ -1371,6 +1976,10 @@ class Dns(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
 
         Flushing the cache requires rpcserver to be signed with the com.apple.private.mDNSResponder.record-cache.flush
         entitlement. Records referenced by an active question are re-resolved right away, so they may reappear.
+
+        ```python
+        p.dns.delete("example.com")
+        ```
 
         :param name: owner name (e.g. "www.apple.com")
         :raises BadReturnValueError: if records no active question references are still cached afterwards
@@ -1389,6 +1998,10 @@ class Dns(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
         """
         Empty mDNSResponder's whole cache by restarting it, like network.flush_dns(). This removes the records injected
         by add()/update() too. Multicast (Bonjour) records are relearned right away, so the cache doesn't stay empty.
+
+        ```python
+        p.dns.clear()
+        ```
         """
         await self._client.network.flush_dns()
         await self.remove_all()
@@ -1445,7 +2058,7 @@ class Dns(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
                 await symbols.mrc_release(flush)
         finally:
             await symbols.mdns_release(domain)
-```
+````
 
 #### state_dump
 
@@ -1454,6 +2067,12 @@ state_dump(keep_file: bool = False) -> DnsStateDump
 ```
 
 Get mDNSResponder's full state dump, like `dns-sd -O`: its cache, questions, registered records, resolver configuration and more.
+
+```
+dump = p.dns.state_dump()
+dump.sections().keys()
+print(dump.section("DNS Services"))
+```
 
 Parameters:
 
@@ -1469,11 +2088,17 @@ Raises:
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/dns.py`
 
-```
+````
 async def state_dump(self, keep_file: bool = False) -> DnsStateDump:
     """
     Get mDNSResponder's full state dump, like `dns-sd -O`: its cache, questions, registered records, resolver
     configuration and more.
+
+    ```python
+    dump = p.dns.state_dump()
+    dump.sections().keys()
+    print(dump.section("DNS Services"))
+    ```
 
     :param keep_file: keep the file mDNSResponder writes the dump to, under /private/var/log/mDNSResponder
     :raises BadReturnValueError: if mDNSResponder refuses, e.g. because the state dump isn't enabled
@@ -1506,7 +2131,7 @@ async def state_dump(self, keep_file: bool = False) -> DnsStateDump:
     finally:
         if not keep_file:
             await self._client.fs.remove(path, force=True)
-```
+````
 
 #### enable_state_dump
 
@@ -1518,18 +2143,28 @@ Allow mDNSResponder to produce state dumps, which cache(), state_dump() and dele
 
 This does what Apple's mDNSResponder logging profile does: it sets EnableStateDump in mDNSResponder's managed preferences, then restarts mDNSResponder to apply it (see clear()). The setting persists across reboots.
 
+```
+p.dns.enable_state_dump()
+cache = p.dns.cache()
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/dns.py`
 
-```
+````
 async def enable_state_dump(self) -> None:
     """
     Allow mDNSResponder to produce state dumps, which cache(), state_dump() and delete() need.
 
     This does what Apple's mDNSResponder logging profile does: it sets EnableStateDump in mDNSResponder's managed
     preferences, then restarts mDNSResponder to apply it (see clear()). The setting persists across reboots.
+
+    ```python
+    p.dns.enable_state_dump()
+    cache = p.dns.cache()
+    ```
     """
     await self._set_state_dump_enabled(True)
-```
+````
 
 #### disable_state_dump
 
@@ -1539,13 +2174,22 @@ disable_state_dump() -> None
 
 Undo enable_state_dump(), restarting mDNSResponder (see clear()).
 
+```
+p.dns.disable_state_dump()
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/dns.py`
 
-```
+````
 async def disable_state_dump(self) -> None:
-    """Undo enable_state_dump(), restarting mDNSResponder (see clear())."""
+    """Undo enable_state_dump(), restarting mDNSResponder (see clear()).
+
+    ```python
+    p.dns.disable_state_dump()
+    ```
+    """
     await self._set_state_dump_enabled(False)
-```
+````
 
 #### cache
 
@@ -1555,13 +2199,30 @@ cache() -> DnsCache
 
 Get the records in mDNSResponder's DNS cache, with their remaining TTL, interface, data and DNSSEC status.
 
+```
+cache = p.dns.cache()
+cache                        # prints as a table
+cache.find("apple.com")      # the records of one name
+for record in cache.records:
+    print(record.name, record.type, record.ttl, record.rdata)
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/dns.py`
 
-```
+````
 async def cache(self) -> DnsCache:
-    """Get the records in mDNSResponder's DNS cache, with their remaining TTL, interface, data and DNSSEC status."""
+    """Get the records in mDNSResponder's DNS cache, with their remaining TTL, interface, data and DNSSEC status.
+
+    ```python
+    cache = p.dns.cache()
+    cache                        # prints as a table
+    cache.find("apple.com")      # the records of one name
+    for record in cache.records:
+        print(record.name, record.type, record.ttl, record.rdata)
+    ```
+    """
     return parse_dns_cache(await self.state_dump())
-```
+````
 
 #### records
 
@@ -1571,6 +2232,12 @@ records(name: str | None = None) -> list[DnsRecord]
 
 Get the records injected by add()/update() that are still registered. They aren't part of cache(), which only holds what mDNSResponder learned from the network.
 
+```
+p.dns.add("printer.local", "192.168.1.50")
+p.dns.records()  # [DnsRecord(name='printer.local', type=1, ...)]
+p.dns.records("printer.local")
+```
+
 Parameters:
 
 | Name   | Type  | Description | Default                           |
@@ -1579,11 +2246,17 @@ Parameters:
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/dns.py`
 
-```
+````
 def records(self, name: str | None = None) -> list[DnsRecord]:
     """
     Get the records injected by add()/update() that are still registered. They aren't part of cache(), which only
     holds what mDNSResponder learned from the network.
+
+    ```python
+    p.dns.add("printer.local", "192.168.1.50")
+    p.dns.records()  # [DnsRecord(name='printer.local', type=1, ...)]
+    p.dns.records("printer.local")
+    ```
 
     :param name: only get the records of this name
     """
@@ -1591,7 +2264,7 @@ def records(self, name: str | None = None) -> list[DnsRecord]:
         return list(self._records)
     name = _normalize(name)
     return [record for record in self._records if _normalize(record.name) == name]
-```
+````
 
 #### add
 
@@ -1604,6 +2277,12 @@ Inject a record into mDNSResponder, which then answers queries for its name with
 Only local domains can get A, AAAA and CNAME records: names under "local." (e.g. "test.local"), "254.169.in-addr.arpa." and "{8,9,a,b}.e.f.ip6.arpa.". mDNSResponder refuses them for any other name, root and entitlements notwithstanding, so that clients can't redirect other hosts. Other types can be added for any name.
 
 A name can have several records of the same type. They stay registered until they're removed, or until mDNSResponder or rpcserver exits.
+
+```
+record = p.dns.add("printer.local", "192.168.1.50")          # A
+p.dns.add("printer.local", "fe80::1", rrtype="AAAA", ttl=60)
+p.dns.add("_http._tcp.example.com", ["path=/"], rrtype="TXT")
+```
 
 Parameters:
 
@@ -1622,7 +2301,7 @@ Raises:
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/dns.py`
 
-```
+````
 async def add(
     self, name: str, rdata: str | bytes | list[str], rrtype: str | int = "A", ttl: int = DEFAULT_TTL
 ) -> DnsRecord:
@@ -1637,6 +2316,12 @@ async def add(
 
     A name can have several records of the same type. They stay registered until they're removed, or until
     mDNSResponder or rpcserver exits.
+
+    ```python
+    record = p.dns.add("printer.local", "192.168.1.50")          # A
+    p.dns.add("printer.local", "fe80::1", rrtype="AAAA", ttl=60)
+    p.dns.add("_http._tcp.example.com", ["path=/"], rrtype="TXT")
+    ```
 
     :param name: owner name (e.g. "test.local")
     :param rdata: record data, see encode_rdata()
@@ -1674,7 +2359,7 @@ async def add(
     self._records.append(record)
     await self._flush_cached(name)
     return record
-```
+````
 
 #### update
 
@@ -1684,15 +2369,25 @@ update(name: str, rdata: str | bytes | list[str], rrtype: str | int = 'A', ttl: 
 
 Make rdata the only record injected for a name and type: replace the records add()/update() injected for them, or inject it if there are none. See add() for the parameters.
 
+```
+p.dns.add("printer.local", "192.168.1.50")
+p.dns.update("printer.local", "192.168.1.51")  # replace the A record
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/dns.py`
 
-```
+````
 async def update(
     self, name: str, rdata: str | bytes | list[str], rrtype: str | int = "A", ttl: int = DEFAULT_TTL
 ) -> DnsRecord:
     """
     Make rdata the only record injected for a name and type: replace the records add()/update() injected for them,
     or inject it if there are none. See add() for the parameters.
+
+    ```python
+    p.dns.add("printer.local", "192.168.1.50")
+    p.dns.update("printer.local", "192.168.1.51")  # replace the A record
+    ```
     """
     rrtype = _record_type(rrtype)
     existing = [record for record in self.records(name) if record.type == rrtype]
@@ -1709,7 +2404,7 @@ async def update(
     for other in extra:
         await self.remove(other)
     return record
-```
+````
 
 #### remove
 
@@ -1719,6 +2414,11 @@ remove(record: DnsRecord) -> None
 
 Remove a record injected by add()/update().
 
+```
+record = p.dns.add("printer.local", "192.168.1.50")
+p.dns.remove(record)
+```
+
 Raises:
 
 | Type            | Description                              |
@@ -1727,10 +2427,15 @@ Raises:
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/dns.py`
 
-```
+````
 async def remove(self, record: DnsRecord) -> None:
     """
     Remove a record injected by add()/update().
+
+    ```python
+    record = p.dns.add("printer.local", "192.168.1.50")
+    p.dns.remove(record)
+    ```
 
     :raises ArgumentError: if the record isn't registered (anymore)
     """
@@ -1740,7 +2445,7 @@ async def remove(self, record: DnsRecord) -> None:
     result = await self._client.symbols.DNSServiceRemoveRecord(await self._get_connection(), record.ref, 0)
     _check_dnssd("DNSServiceRemoveRecord", result)
     self._records.remove(record)
-```
+````
 
 #### remove_all
 
@@ -1750,17 +2455,26 @@ remove_all() -> None
 
 Remove every record injected by add()/update(), leaving the cache as is.
 
+```
+p.dns.remove_all()
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/dns.py`
 
-```
+````
 async def remove_all(self) -> None:
-    """Remove every record injected by add()/update(), leaving the cache as is."""
+    """Remove every record injected by add()/update(), leaving the cache as is.
+
+    ```python
+    p.dns.remove_all()
+    ```
+    """
     if self._connection is not None:
         # mDNSResponder drops a connection's records along with it
         await self._client.symbols.DNSServiceRefDeallocate(self._connection)
         self._connection = None
     self._records.clear()
-```
+````
 
 #### delete
 
@@ -1771,6 +2485,10 @@ delete(name: str) -> None
 Remove every record of a name: those injected by add()/update(), and all cached ones (any type, unicast and multicast).
 
 Flushing the cache requires rpcserver to be signed with the com.apple.private.mDNSResponder.record-cache.flush entitlement. Records referenced by an active question are re-resolved right away, so they may reappear.
+
+```
+p.dns.delete("example.com")
+```
 
 Parameters:
 
@@ -1786,7 +2504,7 @@ Raises:
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/dns.py`
 
-```
+````
 async def delete(self, name: str) -> None:
     """
     Remove every record of a name: those injected by add()/update(), and all cached ones (any type, unicast and
@@ -1794,6 +2512,10 @@ async def delete(self, name: str) -> None:
 
     Flushing the cache requires rpcserver to be signed with the com.apple.private.mDNSResponder.record-cache.flush
     entitlement. Records referenced by an active question are re-resolved right away, so they may reappear.
+
+    ```python
+    p.dns.delete("example.com")
+    ```
 
     :param name: owner name (e.g. "www.apple.com")
     :raises BadReturnValueError: if records no active question references are still cached afterwards
@@ -1807,7 +2529,7 @@ async def delete(self, name: str) -> None:
             f"{len(remaining)} record(s) of {name} are still cached; is rpcserver signed with the "
             f"{_FLUSH_ENTITLEMENT} entitlement?"
         )
-```
+````
 
 #### clear
 
@@ -1817,17 +2539,25 @@ clear() -> None
 
 Empty mDNSResponder's whole cache by restarting it, like network.flush_dns(). This removes the records injected by add()/update() too. Multicast (Bonjour) records are relearned right away, so the cache doesn't stay empty.
 
+```
+p.dns.clear()
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/dns.py`
 
-```
+````
 async def clear(self) -> None:
     """
     Empty mDNSResponder's whole cache by restarting it, like network.flush_dns(). This removes the records injected
     by add()/update() too. Multicast (Bonjour) records are relearned right away, so the cache doesn't stay empty.
+
+    ```python
+    p.dns.clear()
+    ```
     """
     await self._client.network.flush_dns()
     await self.remove_all()
-```
+````
 
 ### is_local_domain
 
@@ -1836,6 +2566,12 @@ is_local_domain(name: str) -> bool
 ```
 
 Tell whether a name is resolved via link-local multicast, as mDNSResponder's IsLocalDomain() defines it.
+
+```
+from rpcclient.clients.darwin.subsystems.dns import is_local_domain
+is_local_domain("printer.local")  # True
+is_local_domain("www.apple.com")  # False
+```
 
 Parameters:
 
@@ -1851,10 +2587,16 @@ Returns:
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/dns.py`
 
-```
+````
 def is_local_domain(name: str) -> bool:
     """
     Tell whether a name is resolved via link-local multicast, as mDNSResponder's IsLocalDomain() defines it.
+
+    ```python
+    from rpcclient.clients.darwin.subsystems.dns import is_local_domain
+    is_local_domain("printer.local")  # True
+    is_local_domain("www.apple.com")  # False
+    ```
 
     :param name: domain name, with or without the trailing dot
     :return: True for names under "local.", "254.169.in-addr.arpa." and "{8,9,a,b}.e.f.ip6.arpa."
@@ -1865,7 +2607,7 @@ def is_local_domain(name: str) -> bool:
         or labels[-4:] == ["254", "169", "in-addr", "arpa"]
         or (len(labels) >= 5 and labels[-5] in {"8", "9", "a", "b"} and labels[-4:] == ["e", "f", "ip6", "arpa"])
     )
-```
+````
 
 ### encode_rdata
 
@@ -1874,6 +2616,11 @@ encode_rdata(rrtype: int, rdata: str | bytes | list[str]) -> bytes
 ```
 
 Encode record data into its wire format.
+
+```
+from rpcclient.clients.darwin.subsystems.dns import RECORD_TYPES, encode_rdata
+encode_rdata(RECORD_TYPES["A"], "192.168.1.50").hex()  # 'c0a80132'
+```
 
 Parameters:
 
@@ -1897,10 +2644,15 @@ Raises:
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/dns.py`
 
-```
+````
 def encode_rdata(rrtype: int, rdata: str | bytes | list[str]) -> bytes:
     """
     Encode record data into its wire format.
+
+    ```python
+    from rpcclient.clients.darwin.subsystems.dns import RECORD_TYPES, encode_rdata
+    encode_rdata(RECORD_TYPES["A"], "192.168.1.50").hex()  # 'c0a80132'
+    ```
 
     :param rrtype: record type number (see RECORD_TYPES)
     :param rdata: an IP address for A/AAAA, a domain name for CNAME/PTR/NS, a string or list of strings for TXT, or
@@ -1922,7 +2674,7 @@ def encode_rdata(rrtype: int, rdata: str | bytes | list[str]) -> bytes:
     if rrtype in (RECORD_TYPES["CNAME"], RECORD_TYPES["PTR"], RECORD_TYPES["NS"]):
         return _encode_name(rdata)
     raise ValueError(f"don't know how to encode rdata of record type {rrtype}; pass it as bytes")
-```
+````
 
 ### parse_dns_cache
 
@@ -1932,6 +2684,12 @@ parse_dns_cache(state_dump: str) -> DnsCache
 
 Parse the "Cache" section of an mDNSResponder state dump.
 
+```
+from rpcclient.clients.darwin.subsystems.dns import parse_dns_cache
+cache = parse_dns_cache(p.dns.state_dump())  # what p.dns.cache() does
+cache.records
+```
+
 Parameters:
 
 | Name         | Type  | Description                               | Default    |
@@ -1940,10 +2698,16 @@ Parameters:
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/dns.py`
 
-```
+````
 def parse_dns_cache(state_dump: str) -> DnsCache:
     """
     Parse the "Cache" section of an mDNSResponder state dump.
+
+    ```python
+    from rpcclient.clients.darwin.subsystems.dns import parse_dns_cache
+    cache = parse_dns_cache(p.dns.state_dump())  # what p.dns.cache() does
+    cache.records
+    ```
 
     :param state_dump: the dump, as returned by Dns.state_dump()
     """
@@ -1960,7 +2724,7 @@ def parse_dns_cache(state_dump: str) -> DnsCache:
         if (record := _parse_cache_row(line)) is not None:
             records.append(record)
     return DnsCache(records)
-```
+````
 
 ## Processes
 
@@ -1972,7 +2736,7 @@ Bases: `ClientBound[DarwinClientT_co]`
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 class Thread(ClientBound[DarwinClientT_co]):
     def __init__(self, client: DarwinClientT_co, thread_id: int) -> None:
         """Initialize a thread wrapper for the given client and thread id."""
@@ -1981,7 +2745,13 @@ class Thread(ClientBound[DarwinClientT_co]):
 
     @property
     def thread_id(self) -> int:
-        """Return the Mach thread id."""
+        """Return the Mach thread id.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        [thread.thread_id for thread in proc.threads()]
+        ```
+        """
         return self._thread_id
 
     async def get_state(self) -> BinaryStruct:
@@ -2003,7 +2773,7 @@ class Thread(ClientBound[DarwinClientT_co]):
     def __repr__(self) -> str:
         """Return a debug representation of the thread."""
         return f"<{self.__class__.__name__} TID:{self._thread_id}>"
-```
+````
 
 #### thread_id
 
@@ -2012,6 +2782,11 @@ thread_id: int
 ```
 
 Return the Mach thread id.
+
+```
+proc = p.processes.get_by_basename("Finder")
+[thread.thread_id for thread in proc.threads()]
+```
 
 #### get_state
 
@@ -2083,10 +2858,17 @@ Bases: `Thread[DarwinClientT_co]`
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 class IntelThread64(Thread[DarwinClientT_co]):
     async def get_state(self) -> x86_thread_state64_t:
-        """Fetch the x86_64 thread state."""
+        """Fetch the x86_64 thread state.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        state = proc.threads()[0].get_state()
+        hex(state.rip), hex(state.rsp)
+        ```
+        """
         async with (
             self._client.safe_malloc(x86_thread_state64_t.SIZE) as p_state,
             self._client.safe_malloc(x86_thread_state64_t.SIZE) as p_thread_state_count,
@@ -2107,7 +2889,7 @@ class IntelThread64(Thread[DarwinClientT_co]):
             x86_thread_state64_t.SIZE // 4,
         ):
             raise BadReturnValueError("thread_set_state() failed")
-```
+````
 
 #### get_state
 
@@ -2117,11 +2899,24 @@ get_state() -> x86_thread_state64_t
 
 Fetch the x86_64 thread state.
 
+```
+proc = p.processes.get_by_basename("Finder")
+state = proc.threads()[0].get_state()
+hex(state.rip), hex(state.rsp)
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def get_state(self) -> x86_thread_state64_t:
-    """Fetch the x86_64 thread state."""
+    """Fetch the x86_64 thread state.
+
+    ```python
+    proc = p.processes.get_by_basename("Finder")
+    state = proc.threads()[0].get_state()
+    hex(state.rip), hex(state.rsp)
+    ```
+    """
     async with (
         self._client.safe_malloc(x86_thread_state64_t.SIZE) as p_state,
         self._client.safe_malloc(x86_thread_state64_t.SIZE) as p_thread_state_count,
@@ -2132,7 +2927,7 @@ async def get_state(self) -> x86_thread_state64_t:
         ):
             raise BadReturnValueError("thread_get_state() failed")
         return await p_state.parse(x86_thread_state64_t)
-```
+````
 
 #### set_state
 
@@ -2162,10 +2957,17 @@ Bases: `Thread[DarwinClientT_co]`
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 class ArmThread64(Thread[DarwinClientT_co]):
     async def get_state(self) -> arm_thread_state64_t:
-        """Fetch the ARM64 thread state."""
+        """Fetch the ARM64 thread state.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        state = proc.threads()[0].get_state()
+        hex(state.pc), hex(state.sp), hex(state.lr), state.x[0]
+        ```
+        """
         async with (
             self._client.safe_malloc(arm_thread_state64_t.SIZE) as p_state,
             self._client.safe_malloc(arm_thread_state64_t.SIZE) as p_thread_state_count,
@@ -2188,15 +2990,30 @@ class ArmThread64(Thread[DarwinClientT_co]):
             raise BadReturnValueError("thread_set_state() failed")
 
     async def suspend(self) -> None:
-        """Suspend execution of the ARM64 thread."""
+        """Suspend execution of the ARM64 thread.
+
+        ```python
+        thread = p.processes.get_by_pid(pid).threads()[0]
+        thread.suspend()
+        thread.get_state()
+        thread.resume()
+        ```
+        """
         if await self._client.symbols.thread_suspend(self._thread_id):
             raise BadReturnValueError("thread_suspend() failed")
 
     async def resume(self) -> None:
-        """Resume execution of the ARM64 thread."""
+        """Resume execution of the ARM64 thread.
+
+        ```python
+        thread = p.processes.get_by_pid(pid).threads()[0]
+        thread.suspend()
+        thread.resume()
+        ```
+        """
         if await self._client.symbols.thread_resume(self._thread_id):
             raise BadReturnValueError("thread_resume() failed")
-```
+````
 
 #### get_state
 
@@ -2206,11 +3023,24 @@ get_state() -> arm_thread_state64_t
 
 Fetch the ARM64 thread state.
 
+```
+proc = p.processes.get_by_basename("Finder")
+state = proc.threads()[0].get_state()
+hex(state.pc), hex(state.sp), hex(state.lr), state.x[0]
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def get_state(self) -> arm_thread_state64_t:
-    """Fetch the ARM64 thread state."""
+    """Fetch the ARM64 thread state.
+
+    ```python
+    proc = p.processes.get_by_basename("Finder")
+    state = proc.threads()[0].get_state()
+    hex(state.pc), hex(state.sp), hex(state.lr), state.x[0]
+    ```
+    """
     async with (
         self._client.safe_malloc(arm_thread_state64_t.SIZE) as p_state,
         self._client.safe_malloc(arm_thread_state64_t.SIZE) as p_thread_state_count,
@@ -2221,7 +3051,7 @@ async def get_state(self) -> arm_thread_state64_t:
         ):
             raise BadReturnValueError("thread_get_state() failed")
         return await p_state.parse(arm_thread_state64_t)
-```
+````
 
 #### set_state
 
@@ -2253,14 +3083,29 @@ suspend() -> None
 
 Suspend execution of the ARM64 thread.
 
+```
+thread = p.processes.get_by_pid(pid).threads()[0]
+thread.suspend()
+thread.get_state()
+thread.resume()
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def suspend(self) -> None:
-    """Suspend execution of the ARM64 thread."""
+    """Suspend execution of the ARM64 thread.
+
+    ```python
+    thread = p.processes.get_by_pid(pid).threads()[0]
+    thread.suspend()
+    thread.get_state()
+    thread.resume()
+    ```
+    """
     if await self._client.symbols.thread_suspend(self._thread_id):
         raise BadReturnValueError("thread_suspend() failed")
-```
+````
 
 #### resume
 
@@ -2270,14 +3115,27 @@ resume() -> None
 
 Resume execution of the ARM64 thread.
 
+```
+thread = p.processes.get_by_pid(pid).threads()[0]
+thread.suspend()
+thread.resume()
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def resume(self) -> None:
-    """Resume execution of the ARM64 thread."""
+    """Resume execution of the ARM64 thread.
+
+    ```python
+    thread = p.processes.get_by_pid(pid).threads()[0]
+    thread.suspend()
+    thread.resume()
+    ```
+    """
     if await self._client.symbols.thread_resume(self._thread_id):
         raise BadReturnValueError("thread_resume() failed")
-```
+````
 
 ### Region
 
@@ -2285,7 +3143,7 @@ Bases: `Generic[DarwinSymbolT_co]`
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 @dataclasses.dataclass
 class Region(Generic[DarwinSymbolT_co]):
     region_type: str
@@ -2298,9 +3156,15 @@ class Region(Generic[DarwinSymbolT_co]):
 
     @property
     def size(self) -> int:
-        """Return the region size in bytes."""
+        """Return the region size in bytes.
+
+        ```python
+        region = p.processes.get_by_basename("Finder").regions()[0]
+        region.size == region.end - region.start  # True
+        ```
+        """
         return self.end - self.start
-```
+````
 
 #### size
 
@@ -2309,6 +3173,11 @@ size: int
 ```
 
 Return the region size in bytes.
+
+```
+region = p.processes.get_by_basename("Finder").regions()[0]
+region.size == region.end - region.start  # True
+```
 
 ### Frame
 
@@ -2392,7 +3261,7 @@ Bases: `AbstractSymbol`, `ClientBound['DarwinClient[DarwinSymbolT_co]']`, `Gener
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 class ProcessSymbol(AbstractSymbol, ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
     def __init__(self, value: int, process: "Process[DarwinSymbolT_co]") -> None:
         self._client: DarwinClient[DarwinSymbolT_co] = process._client
@@ -2403,15 +3272,36 @@ class ProcessSymbol(AbstractSymbol, ClientBound["DarwinClient[DarwinSymbolT_co]"
         return type(self)(value, self.process)
 
     async def peek(self, count: int, offset: int = 0) -> bytes:
-        """Read bytes from process memory at this address."""
+        r"""Read bytes from process memory at this address.
+
+        ```python
+        base = p.processes.get_by_basename("Finder").images()[0].address
+        base.peek(4)  # b'\xcf\xfa\xed\xfe'
+        base.peek(4, offset=4)  # the same as (base + 4).peek(4)
+        ```
+        """
         return await self.process.peek(self + offset, count)
 
     async def poke(self, buf: bytes, offset: int = 0) -> None:
-        """Write bytes to process memory at this address."""
+        r"""Write bytes to process memory at this address.
+
+        ```python
+        buf = p.processes.get_by_pid(pid).vm_allocate(0x1000)
+        buf.poke(b"hello\x00")
+        buf.peek(5)  # b'hello'
+        ```
+        """
         return await self.process.poke(self + offset, buf)
 
     async def peek_str(self, encoding="utf-8") -> str:
-        """peek string at given address"""
+        r"""peek string at given address
+
+        ```python
+        buf = p.processes.get_by_pid(pid).vm_allocate(0x1000)
+        buf.poke(b"hello\x00")
+        buf.peek_str()  # 'hello'
+        ```
+        """
         return await self.process.peek_str(self, encoding)
 
     async def dl_info(self) -> Dl_info:
@@ -2419,14 +3309,38 @@ class ProcessSymbol(AbstractSymbol, ClientBound["DarwinClient[DarwinSymbolT_co]"
         raise NotImplementedError("dl_info isn't implemented for remote process symbols")
 
     async def name(self) -> str:
-        """Return the symbol name for this address."""
+        """Return the symbol name for this address.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        proc.get_symbol_address("malloc", "libsystem_malloc.dylib").name()  # 'malloc'
+        ```
+        """
         return await self.process.get_symbol_name(self)
 
     async def filename(self) -> str:
-        """Return the image path containing this symbol."""
+        """Return the image path containing this symbol.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        proc.get_symbol_address("malloc", "libsystem_malloc.dylib").filename()
+        # '/usr/lib/system/libsystem_malloc.dylib'
+        ```
+        """
         return (await self.process.get_symbol_image(await type(self).name(self))).path
 
     async def get_dl_info(self) -> Dl_info:
+        """Return the dladdr() info of this address, as resolved inside the server process.
+
+        The lookup does not run in the target process, so it is only meaningful for addresses the two processes
+        share (the dyld shared cache).
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        info = proc.get_symbol_address("malloc", "libsystem_malloc.dylib").get_dl_info()
+        info.dli_sname, info.dli_fname  # ('malloc', '/usr/lib/system/libsystem_malloc.dylib')
+        ```
+        """
         async with self._client.safe_malloc(DL_INFO_SIZE) as info:
             if await self._client.symbols.dladdr(self, info) == 0:
                 await self._client.raise_errno_exception(f"failed to extract info for: {self}")
@@ -2434,10 +3348,26 @@ class ProcessSymbol(AbstractSymbol, ClientBound["DarwinClient[DarwinSymbolT_co]"
 
     @property
     def arch(self) -> object:
+        """Return the architecture of the client this symbol belongs to (an ARCH_* value).
+
+        ```python
+        from rpcclient.protos.rpc_pb2 import ARCH_ARM64
+
+        base = p.processes.get_by_basename("Finder").images()[0].address
+        base.arch == ARCH_ARM64  # True on Apple silicon
+        ```
+        """
         return self._client.arch
 
     @property
     def endianness(self) -> str:
+        """Return the byte order of the client this symbol belongs to, as a struct format prefix.
+
+        ```python
+        base = p.processes.get_by_basename("Finder").images()[0].address
+        base.endianness  # '<'
+        ```
+        """
         return self._client._endianness
 
     def call(self, *args, **kwargs) -> NoReturn:
@@ -2445,6 +3375,34 @@ class ProcessSymbol(AbstractSymbol, ClientBound["DarwinClient[DarwinSymbolT_co]"
         raise RpcClientException("ProcessSymbol is not callable")
 
     __call__ = call
+````
+
+#### arch
+
+```
+arch: object
+```
+
+Return the architecture of the client this symbol belongs to (an ARCH\_\* value).
+
+```
+from rpcclient.protos.rpc_pb2 import ARCH_ARM64
+
+base = p.processes.get_by_basename("Finder").images()[0].address
+base.arch == ARCH_ARM64  # True on Apple silicon
+```
+
+#### endianness
+
+```
+endianness: str
+```
+
+Return the byte order of the client this symbol belongs to, as a struct format prefix.
+
+```
+base = p.processes.get_by_basename("Finder").images()[0].address
+base.endianness  # '<'
 ```
 
 #### peek
@@ -2455,13 +3413,26 @@ peek(count: int, offset: int = 0) -> bytes
 
 Read bytes from process memory at this address.
 
+```
+base = p.processes.get_by_basename("Finder").images()[0].address
+base.peek(4)  # b'\xcf\xfa\xed\xfe'
+base.peek(4, offset=4)  # the same as (base + 4).peek(4)
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def peek(self, count: int, offset: int = 0) -> bytes:
-    """Read bytes from process memory at this address."""
+    r"""Read bytes from process memory at this address.
+
+    ```python
+    base = p.processes.get_by_basename("Finder").images()[0].address
+    base.peek(4)  # b'\xcf\xfa\xed\xfe'
+    base.peek(4, offset=4)  # the same as (base + 4).peek(4)
+    ```
+    """
     return await self.process.peek(self + offset, count)
-```
+````
 
 #### poke
 
@@ -2471,13 +3442,26 @@ poke(buf: bytes, offset: int = 0) -> None
 
 Write bytes to process memory at this address.
 
+```
+buf = p.processes.get_by_pid(pid).vm_allocate(0x1000)
+buf.poke(b"hello\x00")
+buf.peek(5)  # b'hello'
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def poke(self, buf: bytes, offset: int = 0) -> None:
-    """Write bytes to process memory at this address."""
+    r"""Write bytes to process memory at this address.
+
+    ```python
+    buf = p.processes.get_by_pid(pid).vm_allocate(0x1000)
+    buf.poke(b"hello\x00")
+    buf.peek(5)  # b'hello'
+    ```
+    """
     return await self.process.poke(self + offset, buf)
-```
+````
 
 #### peek_str
 
@@ -2487,13 +3471,26 @@ peek_str(encoding='utf-8') -> str
 
 peek string at given address
 
+```
+buf = p.processes.get_by_pid(pid).vm_allocate(0x1000)
+buf.poke(b"hello\x00")
+buf.peek_str()  # 'hello'
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def peek_str(self, encoding="utf-8") -> str:
-    """peek string at given address"""
+    r"""peek string at given address
+
+    ```python
+    buf = p.processes.get_by_pid(pid).vm_allocate(0x1000)
+    buf.poke(b"hello\x00")
+    buf.peek_str()  # 'hello'
+    ```
+    """
     return await self.process.peek_str(self, encoding)
-```
+````
 
 #### dl_info
 
@@ -2519,13 +3516,24 @@ name() -> str
 
 Return the symbol name for this address.
 
+```
+proc = p.processes.get_by_basename("Finder")
+proc.get_symbol_address("malloc", "libsystem_malloc.dylib").name()  # 'malloc'
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def name(self) -> str:
-    """Return the symbol name for this address."""
+    """Return the symbol name for this address.
+
+    ```python
+    proc = p.processes.get_by_basename("Finder")
+    proc.get_symbol_address("malloc", "libsystem_malloc.dylib").name()  # 'malloc'
+    ```
+    """
     return await self.process.get_symbol_name(self)
-```
+````
 
 #### filename
 
@@ -2535,13 +3543,63 @@ filename() -> str
 
 Return the image path containing this symbol.
 
+```
+proc = p.processes.get_by_basename("Finder")
+proc.get_symbol_address("malloc", "libsystem_malloc.dylib").filename()
+# '/usr/lib/system/libsystem_malloc.dylib'
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def filename(self) -> str:
-    """Return the image path containing this symbol."""
+    """Return the image path containing this symbol.
+
+    ```python
+    proc = p.processes.get_by_basename("Finder")
+    proc.get_symbol_address("malloc", "libsystem_malloc.dylib").filename()
+    # '/usr/lib/system/libsystem_malloc.dylib'
+    ```
+    """
     return (await self.process.get_symbol_image(await type(self).name(self))).path
+````
+
+#### get_dl_info
+
 ```
+get_dl_info() -> Dl_info
+```
+
+Return the dladdr() info of this address, as resolved inside the server process.
+
+The lookup does not run in the target process, so it is only meaningful for addresses the two processes share (the dyld shared cache).
+
+```
+proc = p.processes.get_by_basename("Finder")
+info = proc.get_symbol_address("malloc", "libsystem_malloc.dylib").get_dl_info()
+info.dli_sname, info.dli_fname  # ('malloc', '/usr/lib/system/libsystem_malloc.dylib')
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+````
+async def get_dl_info(self) -> Dl_info:
+    """Return the dladdr() info of this address, as resolved inside the server process.
+
+    The lookup does not run in the target process, so it is only meaningful for addresses the two processes
+    share (the dyld shared cache).
+
+    ```python
+    proc = p.processes.get_by_basename("Finder")
+    info = proc.get_symbol_address("malloc", "libsystem_malloc.dylib").get_dl_info()
+    info.dli_sname, info.dli_fname  # ('malloc', '/usr/lib/system/libsystem_malloc.dylib')
+    ```
+    """
+    async with self._client.safe_malloc(DL_INFO_SIZE) as info:
+        if await self._client.symbols.dladdr(self, info) == 0:
+            await self._client.raise_errno_exception(f"failed to extract info for: {self}")
+        return await parse_dl_info(self._client, await info.peek(DL_INFO_SIZE))
+````
 
 #### call
 
@@ -2595,7 +3653,7 @@ class MachPortExceptionInfo:
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 @dataclasses.dataclass
 class MachPortInfo:
     task: int
@@ -2611,19 +3669,40 @@ class MachPortInfo:
 
     @property
     def has_recv_right(self) -> bool:
-        """Return True if the port has a receive right."""
+        """Return True if the port has a receive right.
+
+        ```python
+        async for port in p.processes.get_pid_mach_ports(1):
+            if port.has_recv_right:
+                print(hex(port.name), port.rights)
+        ```
+        """
         return "recv" in self.rights
 
     @property
     def has_send_right(self) -> bool:
-        """Return True if the port has a send right."""
+        """Return True if the port has a send right.
+
+        ```python
+        async for port in p.processes.get_pid_mach_ports(1):
+            if port.has_send_right:
+                print(hex(port.name), port.rights)
+        ```
+        """
         return "send" in self.rights
 
     @property
     def has_send_once_right(self) -> bool:
-        """Return True if the port has a send-once right."""
+        """Return True if the port has a send-once right.
+
+        ```python
+        async for port in p.processes.get_pid_mach_ports(1):
+            if port.has_send_once_right:
+                print(hex(port.name), port.rights)
+        ```
+        """
         return "send-once" in self.rights
-```
+````
 
 #### has_recv_right
 
@@ -2633,6 +3712,12 @@ has_recv_right: bool
 
 Return True if the port has a receive right.
 
+```
+async for port in p.processes.get_pid_mach_ports(1):
+    if port.has_recv_right:
+        print(hex(port.name), port.rights)
+```
+
 #### has_send_right
 
 ```
@@ -2640,6 +3725,12 @@ has_send_right: bool
 ```
 
 Return True if the port has a send right.
+
+```
+async for port in p.processes.get_pid_mach_ports(1):
+    if port.has_send_right:
+        print(hex(port.name), port.rights)
+```
 
 #### has_send_once_right
 
@@ -2649,13 +3740,19 @@ has_send_once_right: bool
 
 Return True if the port has a send-once right.
 
+```
+async for port in p.processes.get_pid_mach_ports(1):
+    if port.has_send_once_right:
+        print(hex(port.name), port.rights)
+```
+
 ### SymbolOwner
 
 Bases: `ClientBound['DarwinClient[DarwinSymbolT_co]']`, `Generic[DarwinSymbolT_co]`
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 class SymbolOwner(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
     def __init__(
         self,
@@ -2671,7 +3768,14 @@ class SymbolOwner(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinS
         self.symbol_owner_opaque2: ProcessSymbol[DarwinSymbolT_co] = symbol_owner_opaque2
 
     async def get_symbol_address(self, name: str) -> ProcessSymbol[DarwinSymbolT_co]:
-        """Resolve a symbol address by name."""
+        """Resolve a symbol address by name.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        owner = proc.symbolicator().get_symbol_owner("libsystem_malloc.dylib")
+        owner.get_symbol_address("malloc")  # <ProcessSymbol: 0x...>
+        ```
+        """
         symbol = await self._client.symbols.CSSymbolOwnerGetSymbolWithName(
             self.symbol_owner_opaque1,
             self.symbol_owner_opaque2,
@@ -2680,7 +3784,7 @@ class SymbolOwner(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinS
         )
 
         return self._process.get_process_symbol(await self._client.symbols.CSSymbolGetRange(symbol.x0, symbol.x1))
-```
+````
 
 #### get_symbol_address
 
@@ -2690,11 +3794,24 @@ get_symbol_address(name: str) -> ProcessSymbol[DarwinSymbolT_co]
 
 Resolve a symbol address by name.
 
+```
+proc = p.processes.get_by_basename("Finder")
+owner = proc.symbolicator().get_symbol_owner("libsystem_malloc.dylib")
+owner.get_symbol_address("malloc")  # <ProcessSymbol: 0x...>
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def get_symbol_address(self, name: str) -> ProcessSymbol[DarwinSymbolT_co]:
-    """Resolve a symbol address by name."""
+    """Resolve a symbol address by name.
+
+    ```python
+    proc = p.processes.get_by_basename("Finder")
+    owner = proc.symbolicator().get_symbol_owner("libsystem_malloc.dylib")
+    owner.get_symbol_address("malloc")  # <ProcessSymbol: 0x...>
+    ```
+    """
     symbol = await self._client.symbols.CSSymbolOwnerGetSymbolWithName(
         self.symbol_owner_opaque1,
         self.symbol_owner_opaque2,
@@ -2703,7 +3820,7 @@ async def get_symbol_address(self, name: str) -> ProcessSymbol[DarwinSymbolT_co]
     )
 
     return self._process.get_process_symbol(await self._client.symbols.CSSymbolGetRange(symbol.x0, symbol.x1))
-```
+````
 
 ### Symbolicator
 
@@ -2711,7 +3828,7 @@ Bases: `ClientBound['DarwinClient[DarwinSymbolT_co]']`, `Generic[DarwinSymbolT_c
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 class Symbolicator(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
     def __init__(
         self,
@@ -2727,7 +3844,14 @@ class Symbolicator(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[Darwin
         self.symbolicator_opaque2: ProcessSymbol[DarwinSymbolT_co] = symbolicator_opaque2
 
     async def get_symbol_owner(self, library_basename: str) -> SymbolOwner[DarwinSymbolT_co]:
-        """Resolve a symbol owner by library basename."""
+        """Resolve a symbol owner by library basename.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        owner = proc.symbolicator().get_symbol_owner("libsystem_malloc.dylib")
+        owner.get_symbol_address("free")
+        ```
+        """
         symbol_owner = await self._client.symbols.CSSymbolicatorGetSymbolOwnerWithNameAtTime(
             self.symbolicator_opaque1,
             self.symbolicator_opaque2,
@@ -2736,7 +3860,7 @@ class Symbolicator(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[Darwin
             return_raw=True,
         )
         return SymbolOwner(self._client, self._process, symbol_owner.x0, symbol_owner.x1)
-```
+````
 
 #### get_symbol_owner
 
@@ -2746,11 +3870,24 @@ get_symbol_owner(library_basename: str) -> SymbolOwner[DarwinSymbolT_co]
 
 Resolve a symbol owner by library basename.
 
+```
+proc = p.processes.get_by_basename("Finder")
+owner = proc.symbolicator().get_symbol_owner("libsystem_malloc.dylib")
+owner.get_symbol_address("free")
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def get_symbol_owner(self, library_basename: str) -> SymbolOwner[DarwinSymbolT_co]:
-    """Resolve a symbol owner by library basename."""
+    """Resolve a symbol owner by library basename.
+
+    ```python
+    proc = p.processes.get_by_basename("Finder")
+    owner = proc.symbolicator().get_symbol_owner("libsystem_malloc.dylib")
+    owner.get_symbol_address("free")
+    ```
+    """
     symbol_owner = await self._client.symbols.CSSymbolicatorGetSymbolOwnerWithNameAtTime(
         self.symbolicator_opaque1,
         self.symbolicator_opaque2,
@@ -2759,7 +3896,7 @@ async def get_symbol_owner(self, library_basename: str) -> SymbolOwner[DarwinSym
         return_raw=True,
     )
     return SymbolOwner(self._client, self._process, symbol_owner.x0, symbol_owner.x1)
-```
+````
 
 ### Process
 
@@ -2767,7 +3904,7 @@ Bases: `ClientBound['DarwinClient[DarwinSymbolT_co]']`, `Generic[DarwinSymbolT_c
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
     PEEK_STR_CHUNK_SIZE = 0x100
 
@@ -2782,32 +3919,76 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             self._thread_class = IntelThread64
 
     async def kill(self, sig: int = SIGTERM) -> None:
-        """Send a signal to the remote process."""
+        """Send a signal to the remote process.
+
+        ```python
+        result = p.spawn(["/bin/sleep", "60"], stdin="", stdout=None, background=True)
+        proc = p.processes.get_by_pid(result.pid)
+        proc.kill()  # SIGTERM; pass another signal to override, e.g. proc.kill(SIGKILL)
+        ```
+        """
         return await self._client.processes.kill(self._pid, sig)
 
     async def waitpid(self, flags: int = 0) -> int:
-        """Wait for the remote process to change state and return status."""
+        """Wait for the remote process to change state and return status.
+
+        Only children of the server can be waited for. `flags` takes the waitpid(2) options (1 is WNOHANG).
+
+        ```python
+        proc = p.processes.get_by_pid(pid)
+        proc.waitpid(1)  # 0 while the child is still running
+        ```
+        """
         return await self._client.processes.waitpid(self._pid, flags)
 
     async def suspend(self) -> None:
-        """Suspend the remote process (undo with `resume()`)."""
+        """Suspend the remote process (undo with `resume()`).
+
+        ```python
+        proc = p.processes.get_by_pid(pid)
+        proc.suspend()
+        proc.resume()
+        ```
+        """
         if await self._client.symbols.pid_suspend(self._pid):
             await self._client.raise_errno_exception(f"pid_suspend({self._pid}) failed")
 
     async def resume(self) -> None:
-        """Resume a process suspended by `suspend()`."""
+        """Resume a process suspended by `suspend()`.
+
+        ```python
+        proc = p.processes.get_by_pid(pid)
+        proc.suspend()
+        proc.resume()
+        ```
+        """
         if await self._client.symbols.pid_resume(self._pid):
             await self._client.raise_errno_exception(f"pid_resume({self._pid}) failed")
 
     async def vm_protect(self, address: int, size: int, protection: int, set_maximum: bool = False) -> None:
-        """Set the protection (VM_PROT_* bits) of a memory range in the remote process."""
+        """Set the protection (VM_PROT_* bits) of a memory range in the remote process.
+
+        ```python
+        proc = p.processes.get_by_pid(pid)
+        buf = proc.vm_allocate(0x1000)
+        proc.vm_protect(buf, 0x1000, VM_PROT_READ)
+        buf.poke(b"x")  # raises BadReturnValueError: the page is read-only now
+        ```
+        """
         if await self._client.symbols.mach_vm_protect(
             await type(self).task(self), address, size, set_maximum, protection
         ):
             raise BadReturnValueError("mach_vm_protect() failed")
 
     async def peek(self, address: int, size: int) -> bytes:
-        """peek at memory address"""
+        r"""peek at memory address
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        base = proc.images()[0].address
+        proc.peek(base, 4)  # b'\xcf\xfa\xed\xfe'
+        ```
+        """
         async with self._client.safe_malloc(size) as buf, self._client.safe_malloc(8) as p_size:
             await p_size.setindex(0, size)
             if await self._client.symbols.vm_read_overwrite(
@@ -2817,7 +3998,15 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             return await buf.peek(size)
 
     async def peek_str(self, address: int, encoding="utf-8") -> str:
-        """peek string at memory address"""
+        r"""peek string at memory address
+
+        ```python
+        proc = p.processes.get_by_pid(pid)
+        buf = proc.vm_allocate(0x1000)
+        proc.poke(buf, b"hello\x00")
+        proc.peek_str(buf)  # 'hello'
+        ```
+        """
         size = self.PEEK_STR_CHUNK_SIZE
         buf = b""
 
@@ -2833,12 +4022,27 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             raise RuntimeError("Failed to find string terminator")
 
     async def poke(self, address: int, buf: bytes) -> None:
-        """poke at memory address"""
+        r"""poke at memory address
+
+        ```python
+        proc = p.processes.get_by_pid(pid)
+        buf = proc.vm_allocate(0x1000)
+        proc.poke(buf, b"hello\x00")
+        proc.peek(buf, 5)  # b'hello'
+        ```
+        """
         if await self._client.symbols.vm_write(await type(self).task(self), address, buf, len(buf)):
             raise BadReturnValueError("vm_write() failed")
 
     async def get_symbol_name(self, address: int) -> str:
-        """Resolve a symbol name for the given address."""
+        """Resolve a symbol name for the given address.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        address = proc.get_symbol_address("malloc", "libsystem_malloc.dylib")
+        proc.get_symbol_name(address)  # 'malloc'
+        ```
+        """
         if self._client.arch != ARCH_ARM64:
             raise NotImplementedError("implemented only on ARCH_ARM64")
         result = await (await type(self).vmu_object_identifier(self)).objc_call_raw("symbolForAddress:", address)
@@ -2847,7 +4051,13 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return await (await self._client.symbols.CSSymbolGetName(result.x0, result.x1)).peek_str()
 
     async def get_symbol_image(self, name: str) -> Image:
-        """Find the image containing the named symbol."""
+        """Find the image containing the named symbol.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        proc.get_symbol_image("malloc").path  # '/usr/lib/system/libsystem_malloc.dylib'
+        ```
+        """
         for image in await type(self).images(self):
             result = await self.get_symbol_address(name, posixpath.basename(image.path))
             if result:
@@ -2856,13 +4066,29 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         raise ProcessSymbolAbsentError()
 
     async def get_symbol_class_info(self, address: int) -> DarwinSymbolT_co:
-        """Return Objective-C class info for the given address."""
+        """Return Objective-C class info for the given address.
+
+        The address must point at a live Objective-C object of the process.
+
+        ```python
+        obj = p.symbols.objc_getClass("NSObject").objc_call("new")
+        info = p.processes.get_self().get_symbol_class_info(obj)
+        info.objc_call("className").py(str)  # 'NSObject'
+        ```
+        """
         return await (await type(self).vmu_object_identifier(self)).objc_call("classInfoForMemory:length:", address, 8)
 
     async def get_symbol_address(
         self, name: str, lib: str | None = None
     ) -> DarwinSymbolT_co | ProcessSymbol[DarwinSymbolT_co]:
-        """Resolve a symbol address, optionally within a library."""
+        """Resolve a symbol address, optionally within a library.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        proc.get_symbol_address("malloc", "libsystem_malloc.dylib")  # <ProcessSymbol: 0x...>
+        proc.get_symbol_address("malloc")  # the same, after searching every loaded image
+        ```
+        """
         if lib is not None:
             address = (
                 await (await type(self).vmu_object_identifier(self)).objc_call("addressOfSymbol:inLibrary:", name, lib)
@@ -2875,7 +4101,14 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return await self.get_symbol_address(name, posixpath.basename(image.path))
 
     async def loaded_classes(self) -> AsyncGenerator[LoadedClass]:
-        """Yield realized Objective-C classes for the process."""
+        """Yield realized Objective-C classes for the process.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        async for cls in proc.loaded_classes():
+            print(cls.name, cls.type_name, cls.binary_path)
+        ```
+        """
         realized_classes = await (await type(self).vmu_object_identifier(self)).objc_call("realizedClasses")
 
         for i in range(1, await realized_classes.objc_call("count") + 1):
@@ -2886,7 +4119,15 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             yield LoadedClass(name=name, type_name=type_name, binary_path=binary_path)
 
     async def images(self) -> list[Image]:
-        """get loaded image list"""
+        r"""get loaded image list
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        image = proc.images()[0]
+        image.path  # '/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder'
+        image.address.peek(4)  # b'\xcf\xfa\xed\xfe'
+        ```
+        """
         result = []
 
         async with (
@@ -2909,11 +4150,24 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return result
 
     async def app_images(self) -> list[Image]:
-        """Return images that belong to the app bundle."""
+        """Return images that belong to the app bundle.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        [image.path for image in proc.app_images()]
+        # ['/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder']
+        ```
+        """
         return [image for image in await type(self).images(self) if APP_SUFFIX in image.path]
 
     async def threads(self) -> list[Thread]:
-        """Return the list of threads in the process."""
+        """Return the list of threads in the process.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        proc.threads()  # [<ArmThread64 TID:...>, ...]
+        ```
+        """
         result = []
 
         async with self._client.safe_malloc(8) as threads, self._client.safe_malloc(4) as count:
@@ -2929,11 +4183,24 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
 
     @property
     def pid(self) -> int:
-        """get pid"""
+        """get pid
+
+        ```python
+        p.processes.get_by_basename("launchd").pid  # 1
+        ```
+        """
         return self._pid
 
     async def fds(self) -> list[Fd]:
-        """get a list of process opened file descriptors"""
+        """get a list of process opened file descriptors
+
+        ```python
+        from rpcclient.clients.darwin.subsystems.processes import FileFd
+
+        proc = p.processes.get_by_basename("Finder")
+        [fd.path for fd in proc.fds() if isinstance(fd, FileFd)]
+        ```
+        """
         result = []
         for fdstruct in await self.fd_structs():
             fd = fdstruct.fd
@@ -2975,7 +4242,15 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return result
 
     async def fd_structs(self) -> list[FdStruct]:
-        """get a list of process opened file descriptors as raw structs"""
+        """get a list of process opened file descriptors as raw structs
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        entry = proc.fd_structs()[0]
+        entry.fd.proc_fd, entry.fd.proc_fdtype  # (0, 1), 1 being PROX_FDTYPE_VNODE
+        entry.struct.pvip.vip_path  # '/dev/null'
+        ```
+        """
         result = []
         size = await self._client.symbols.proc_pidinfo(self.pid, PROC_PIDLISTFDS, 0, 0, 0)
 
@@ -3057,7 +4332,14 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             return result
 
     async def task_all_info(self) -> proc_taskallinfo:
-        """get a list of process opened file descriptors"""
+        """Return the process's BSD and task info (`proc_taskallinfo`) via proc_pidinfo(PROC_PIDTASKALLINFO).
+
+        ```python
+        info = p.processes.get_by_basename("Finder").task_all_info()
+        info.pbsd.pbi_name  # 'Finder'
+        info.ptinfo.pti_threadnum
+        ```
+        """
         async with self._client.safe_malloc(proc_taskallinfo.SIZE) as pti:
             if not await self._client.symbols.proc_pidinfo(
                 self.pid, PROC_PIDTASKALLINFO, 0, pti, proc_taskallinfo.SIZE
@@ -3066,7 +4348,13 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             return await pti.parse(proc_taskallinfo)
 
     async def task_vm_info(self) -> task_vm_info_data_t:
-        """get TASK_VM_INFO via task_info."""
+        """get TASK_VM_INFO via task_info.
+
+        ```python
+        info = p.processes.get_by_basename("Finder").task_vm_info()
+        info.phys_footprint, info.resident_size, info.region_count
+        ```
+        """
         async with (
             self._client.safe_malloc(task_vm_info_data_t.SIZE) as vm_info,
             self._client.safe_calloc(8) as count,
@@ -3077,7 +4365,14 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             return await vm_info.parse(task_vm_info_data_t)
 
     async def backtraces(self) -> list[Backtrace]:
-        """Collect backtraces for all threads in the process."""
+        """Collect backtraces for all threads in the process.
+
+        ```python
+        backtrace = p.processes.get_by_basename("Finder").backtraces()[0]
+        backtrace.thread_id
+        [frame.symbol_name for frame in backtrace.frames]  # ['mach_msg2_trap', ...]
+        ```
+        """
         result = []
         backtraces = await (await self._client.symbols.objc_getClass("VMUSampler")).objc_call(
             "sampleAllThreadsOfTask:", await type(self).task_read(self)
@@ -3089,7 +4384,13 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
 
     @cached_async_method
     async def vmu_proc_info(self) -> DarwinSymbolT_co:
-        """Return the VMUProcInfo object for this task."""
+        """Return the VMUProcInfo object for this task.
+
+        ```python
+        info = p.processes.get_by_basename("Finder").vmu_proc_info()
+        info.objc_call("arguments").py(list)
+        ```
+        """
         VMUProcInfo = await self._client.symbols.objc_getClass("VMUProcInfo")
         return await (await (VMUProcInfo).objc_call("alloc")).objc_call(
             "initWithTask:", await type(self).task_read(self)
@@ -3097,7 +4398,13 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
 
     @cached_async_method
     async def vmu_region_identifier(self) -> DarwinSymbolT_co:
-        """Return the VMUVMRegionIdentifier object for this task."""
+        """Return the VMUVMRegionIdentifier object for this task.
+
+        ```python
+        identifier = p.processes.get_by_basename("Finder").vmu_region_identifier()
+        identifier.objc_call("regions").objc_call("count")
+        ```
+        """
 
         VMUVMRegionIdentifier = await self._client.symbols.objc_getClass("VMUVMRegionIdentifier")
         return await (await (VMUVMRegionIdentifier).objc_call("alloc")).objc_call(
@@ -3106,7 +4413,13 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
 
     @cached_async_method
     async def vmu_object_identifier(self) -> DarwinSymbolT_co:
-        """Return the VMUObjectIdentifier object for this task."""
+        """Return the VMUObjectIdentifier object for this task.
+
+        ```python
+        identifier = p.processes.get_by_basename("Finder").vmu_object_identifier()
+        identifier.objc_call("realizedClasses").objc_call("count")
+        ```
+        """
         VMUObjectIdentifier = await self._client.symbols.objc_getClass("VMUObjectIdentifier")
         return await (await (VMUObjectIdentifier).objc_call("alloc")).objc_call(
             "initWithTask:", await type(self).task_read(self)
@@ -3114,7 +4427,13 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
 
     @cached_async_method
     async def symbolicator(self) -> Symbolicator[DarwinSymbolT_co]:
-        """Return a symbolicator for this task."""
+        """Return a symbolicator for this task.
+
+        ```python
+        symbolicator = p.processes.get_by_basename("Finder").symbolicator()
+        symbolicator.get_symbol_owner("libsystem_malloc.dylib").get_symbol_address("malloc")
+        ```
+        """
         symbolicator = await self._client.symbols.CSSymbolicatorCreateWithTask(
             await type(self).task_read(self), return_raw=True
         )
@@ -3122,7 +4441,13 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
 
     @cached_async_method
     async def task_read(self) -> int:
-        """Return the task read port for this process."""
+        """Return the task read port for this process.
+
+        ```python
+        task = p.processes.get_by_basename("Finder").task_read()
+        task  # a mach port name (int), valid inside the server process
+        ```
+        """
         self_task_port = await self._client.symbols.mach_task_self()
 
         if self.pid == await self._client.get_pid():
@@ -3136,7 +4461,14 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
 
     @cached_async_method
     async def task(self) -> int:
-        """Return the full task port for this process."""
+        """Return the full task port for this process.
+
+        ```python
+        proc = p.processes.get_by_pid(pid)
+        p.symbols.task_suspend(proc.task())
+        p.symbols.task_resume(proc.task())
+        ```
+        """
         self_task_port = await self._client.symbols.mach_task_self()
 
         if self.pid == await self._client.get_pid():
@@ -3149,14 +4481,24 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
 
     @cached_async_method
     async def path(self) -> str | None:
-        """call proc_pidpath(filename, ...) at remote. review xnu header for more details."""
+        """call proc_pidpath(filename, ...) at remote. review xnu header for more details.
+
+        ```python
+        p.processes.get_by_pid(1).path()  # '/sbin/launchd'
+        ```
+        """
         async with self._client.safe_malloc(MAXPATHLEN) as path:
             path_len = await self._client.symbols.proc_pidpath(self.pid, path, MAXPATHLEN)
             return (await path.peek(path_len)).decode() if path_len else None
 
     @cached_async_method
     async def basename(self) -> str | None:
-        """Return the basename of the process path."""
+        """Return the basename of the process path.
+
+        ```python
+        p.processes.get_by_pid(1).basename()  # 'launchd'
+        ```
+        """
         path = await type(self).path(self)
         return PurePath(path).name if path else None
 
@@ -3165,7 +4507,12 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return (await self.task_all_info()).pbsd
 
     async def name(self) -> str:
-        """Return the process name from task info."""
+        """Return the process name from task info.
+
+        ```python
+        p.processes.get_by_pid(1).name()  # 'launchd'
+        ```
+        """
         return (await self._get_pbsd()).pbi_name
 
     async def bundle_id(self) -> str | None:
@@ -3174,6 +4521,11 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         For a signed app or daemon this is its bundle identifier (e.g. ``com.apple.CrashReporter``) -
         the domain its ``NSUserDefaults standardUserDefaults`` uses. None if the process is unsigned
         or has no identity. Works for daemons too, unlike ``SBSCopyDisplayIdentifierForProcessID``.
+
+        ```python
+        p.processes.get_by_basename("Finder").bundle_id()  # 'com.apple.finder'
+        p.processes.get_by_basename("trustd").bundle_id()  # 'com.apple.trustd'
+        ```
         """
         size = 1024
         async with self._client.safe_malloc(size) as buf:
@@ -3184,7 +4536,13 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return identity.decode() if identity else None
 
     async def entitlements(self) -> dict:
-        """Return the entitlements the kernel holds for the running process ({} if it has none)."""
+        """Return the entitlements the kernel holds for the running process ({} if it has none).
+
+        ```python
+        entitlements = p.processes.get_by_basename("trustd").entitlements()
+        entitlements["application-identifier"]  # 'com.apple.trustd'
+        ```
+        """
         size = _CS_BLOB_HEADER_SIZE
         while True:
             async with self._client.safe_calloc(size) as buf:
@@ -3204,6 +4562,11 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         """Return whether the kernel enforces any sandbox profile on the process.
 
         This is true for a process under a system profile too, not only for a containerized one.
+
+        ```python
+        p.processes.get_by_basename("trustd").is_sandbox_enforced()  # True
+        p.processes.get_by_basename("launchd").is_sandbox_enforced()  # False
+        ```
         """
         ret = (await self._client.symbols.sandbox_check(self.pid, 0, SANDBOX_FILTER_NONE)).c_int32
         if ret < 0:
@@ -3216,6 +4579,12 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         """Return whether the process's sandbox allows `operation` (e.g. "file-read-data", "mach-lookup").
 
         `filter_type` is one of SANDBOX_FILTER_* and `argument` its value (a path, a mach service name).
+
+        ```python
+        proc = p.processes.get_by_basename("trustd")
+        proc.sandbox_check("file-write-data", SANDBOX_FILTER_PATH, "/etc/passwd")  # False
+        proc.sandbox_check("mach-lookup", SANDBOX_FILTER_GLOBAL_NAME, "com.apple.cfprefsd.daemon")  # True
+        ```
         """
         args = [self.pid, operation, filter_type | SANDBOX_CHECK_NO_REPORT]
         if argument is not None:
@@ -3226,14 +4595,26 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return ret == 0
 
     async def rusage(self) -> rusage_info_v4:
-        """Return the process resource usage (cpu time, footprint, disk io, wakeups) as rusage_info_v4."""
+        """Return the process resource usage (cpu time, footprint, disk io, wakeups) as rusage_info_v4.
+
+        ```python
+        usage = p.processes.get_by_basename("Finder").rusage()
+        usage.ri_phys_footprint, usage.ri_user_time, usage.ri_system_time
+        ```
+        """
         async with self._client.safe_malloc(rusage_info_v4.SIZE) as buf:
             if await self._client.symbols.proc_pid_rusage(self.pid, RUSAGE_INFO_V4, buf):
                 await self._client.raise_errno_exception(f"proc_pid_rusage({self.pid}) failed")
             return await buf.parse(rusage_info_v4)
 
     async def jetsam_info(self) -> memorystatus_priority_entry_t:
-        """Return the process jetsam priority, memory limit (MB) and state."""
+        """Return the process jetsam priority, memory limit (MB) and state.
+
+        ```python
+        info = p.processes.get_by_basename("Finder").jetsam_info()
+        info.priority, info.limit, info.state
+        ```
+        """
         size = memorystatus_priority_entry_t.SIZE
         async with self._client.safe_malloc(size) as buf:
             if (
@@ -3245,7 +4626,12 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             return await buf.parse(memorystatus_priority_entry_t)
 
     async def cwd(self) -> str:
-        """Return the process current working directory."""
+        """Return the process current working directory.
+
+        ```python
+        p.processes.get_by_pid(1).cwd()  # '/'
+        ```
+        """
         size = proc_vnodepathinfo.SIZE
         async with self._client.safe_malloc(size) as buf:
             if await self._client.symbols.proc_pidinfo(self.pid, PROC_PIDVNODEPATHINFO, 0, buf, size) != size:
@@ -3253,7 +4639,12 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             return (await buf.parse(proc_vnodepathinfo)).pvi_cdir.vip_path
 
     async def children(self) -> list[Self]:
-        """Return the direct children of the process."""
+        """Return the direct children of the process.
+
+        ```python
+        p.processes.get_by_pid(1).children()  # [<Process PID:...>, ...]
+        ```
+        """
         n = (await self._client.symbols.proc_listpids(PROC_PPID_ONLY, self.pid, 0, 0)).c_int32
         async with self._client.safe_malloc(max(n, 1)) as buf:
             n = (await self._client.symbols.proc_listpids(PROC_PPID_ONLY, self.pid, buf, n)).c_int32
@@ -3263,7 +4654,12 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return [type(self)(self._client, pid) for pid in pids if pid]
 
     async def priority(self) -> int:
-        """Return the process scheduling priority (nice value)."""
+        """Return the process scheduling priority (nice value).
+
+        ```python
+        p.processes.get_by_pid(1).priority()  # 0
+        ```
+        """
         await self._client.set_errno(0)
         ret = (await self._client.symbols.getpriority(PRIO_PROCESS, self.pid)).c_int32
         if ret == -1 and await self._client.get_errno():
@@ -3271,34 +4667,71 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return ret
 
     async def set_priority(self, priority: int) -> None:
-        """Set the process scheduling priority (nice value)."""
+        """Set the process scheduling priority (nice value).
+
+        ```python
+        proc = p.processes.get_by_pid(pid)
+        proc.set_priority(10)
+        proc.priority()  # 10
+        ```
+        """
         if await self._client.symbols.setpriority(PRIO_PROCESS, self.pid, priority):
             await self._client.raise_errno_exception(f"setpriority({self.pid}, {priority}) failed")
 
     async def ppid(self) -> int:
-        """Return the parent process id."""
+        """Return the parent process id.
+
+        ```python
+        p.processes.get_by_basename("Finder").ppid()  # 1
+        ```
+        """
         return (await self._get_pbsd()).pbi_ppid
 
     async def uid(self) -> int:
-        """Return the process user id."""
+        """Return the process user id.
+
+        ```python
+        p.processes.get_by_pid(1).uid()  # 0
+        ```
+        """
         return (await self._get_pbsd()).pbi_uid
 
     async def gid(self) -> int:
-        """Return the process group id."""
+        """Return the process group id.
+
+        ```python
+        p.processes.get_by_pid(1).gid()  # 0
+        ```
+        """
         return (await self._get_pbsd()).pbi_gid
 
     async def ruid(self) -> int:
-        """Return the real user id."""
+        """Return the real user id.
+
+        ```python
+        p.processes.get_by_pid(1).ruid()  # 0
+        ```
+        """
         return (await self._get_pbsd()).pbi_ruid
 
     async def rgid(self) -> int:
-        """Return the real group id."""
+        """Return the real group id.
+
+        ```python
+        p.processes.get_by_pid(1).rgid()  # 0
+        ```
+        """
         return (await self._get_pbsd()).pbi_rgid
 
     _start_time: datetime | None = None
 
     async def start_time(self) -> datetime:
-        """Return the process start time."""
+        """Return the process start time.
+
+        ```python
+        p.processes.get_by_basename("Finder").start_time()  # datetime.datetime(...)
+        ```
+        """
         if self._start_time is None:
             if self._client.arch != ARCH_ARM64:
                 raise NotImplementedError("implemented only on ARCH_ARM64")
@@ -3310,24 +4743,51 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return self._start_time
 
     async def parent(self) -> Self:
-        """Return a Process wrapper for the parent pid."""
+        """Return a Process wrapper for the parent pid.
+
+        ```python
+        p.processes.get_by_basename("Finder").parent().pid  # 1
+        ```
+        """
         return type(self)(self._client, await type(self).ppid(self))
 
     async def environ(self) -> dict[str, str]:
-        """Return the process environment as a ``KEY -> VALUE`` mapping."""
+        """Return the process environment as a ``KEY -> VALUE`` mapping.
+
+        ```python
+        p.processes.get_by_basename("Finder").environ()["HOME"]  # '/Users/...'
+        ```
+        """
         entries = await (await (await type(self).vmu_proc_info(self)).objc_call("envVars")).py(list)
         return dict(entry.partition("=")[::2] for entry in entries)
 
     async def arguments(self) -> list[str]:
-        """Return the process argument list."""
+        """Return the process argument list (without the executable, argv[0]).
+
+        ```python
+        result = p.spawn(["/bin/sleep", "60"], stdin="", stdout=None, background=True)
+        p.processes.get_by_pid(result.pid).arguments()  # ['60']
+        ```
+        """
         return await (await (await type(self).vmu_proc_info(self)).objc_call("arguments")).py(list)
 
     async def raw_procargs2(self) -> bytes:
-        """Return the raw PROCARGS2 sysctl buffer."""
+        r"""Return the raw PROCARGS2 sysctl buffer.
+
+        ```python
+        p.processes.get_by_basename("Finder").raw_procargs2()[:4]  # b'\x01\x00\x00\x00', argc
+        ```
+        """
         return await self._client.sysctl.get(CTL.KERN, KERN.PROCARGS2, self.pid)
 
     async def procargs2(self) -> procargs2_t:
-        """Parse and return the PROCARGS2 buffer."""
+        """Parse and return the PROCARGS2 buffer.
+
+        ```python
+        args = p.processes.get_by_basename("Finder").procargs2()
+        args.argc, args.executable  # (1, '/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder')
+        ```
+        """
         return parse_procargs2(await type(self).raw_procargs2(self))
 
     def preferences(
@@ -3337,11 +4797,24 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
 
         With no ``application_id`` this is the process's own bundle-id domain - the
         ``standardUserDefaults`` domain. See ``ProcessPreferences``.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        proc.preferences().get_dict()  # the com.apple.finder domain, as a dict
+        proc.preferences("com.apple.dock").get_dict()
+        ```
         """
         return ProcessPreferences(self, application_id, any_user=any_user)
 
     async def get_regions(self) -> list[Region[DarwinSymbolT_co]]:
-        """Return the list of VM regions for the process."""
+        r"""Return the list of VM regions for the process.
+
+        ```python
+        region = p.processes.get_by_basename("Finder").get_regions()[0]
+        region.region_type, region.protection, region.protection_max  # ('__TEXT', 'r-x', 'r-x')
+        region.start.peek(4)  # b'\xcf\xfa\xed\xfe'
+        ```
+        """
         result: list[Region[DarwinSymbolT_co]] = []
 
         # remove the '()' wrapping the list:
@@ -3401,11 +4874,23 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return result
 
     async def regions(self) -> list[Region[DarwinSymbolT_co]]:
-        """Return the list of VM regions for the process."""
+        r"""Return the list of VM regions for the process.
+
+        ```python
+        region = p.processes.get_by_basename("Finder").regions()[0]
+        region.region_type, region.protection, region.protection_max  # ('__TEXT', 'r-x', 'r-x')
+        region.start.peek(4)  # b'\xcf\xfa\xed\xfe'
+        ```
+        """
         return await self.get_regions()
 
     async def cdhash(self) -> bytes:
-        """Return the code directory hash for the process."""
+        """Return the code directory hash for the process.
+
+        ```python
+        p.processes.get_by_basename("Finder").cdhash().hex()  # 40 hex digits
+        ```
+        """
         async with self._client.safe_malloc(CDHASH_SIZE) as cdhash:
             # by reversing online-auth-agent
             if await self._client.symbols.csops(self.pid, 5, cdhash, CDHASH_SIZE) != 0:
@@ -3413,11 +4898,26 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             return await cdhash.peek(CDHASH_SIZE)
 
     def get_process_symbol(self, address: int) -> ProcessSymbol[DarwinSymbolT_co]:
-        """Create a process symbol for the given address."""
+        """Create a process symbol for the given address.
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        symbol = proc.get_process_symbol(proc.images()[0].address + 0x10)
+        symbol.peek(4)
+        ```
+        """
         return ProcessSymbol(address, self)
 
     async def vm_allocate(self, size: int) -> ProcessSymbol[DarwinSymbolT_co]:
-        """Allocate memory in the target task and return its address."""
+        r"""Allocate memory in the target task and return its address.
+
+        ```python
+        proc = p.processes.get_by_pid(pid)
+        buf = proc.vm_allocate(0x1000)
+        buf.poke(b"hello\x00")
+        buf.peek_str()  # 'hello'
+        ```
+        """
         async with self._client.safe_malloc(8) as out_address:
             if await self._client.symbols.vm_allocate(
                 await type(self).task(self), out_address, size, VM_FLAGS_ANYWHERE
@@ -3426,7 +4926,15 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             return self.get_process_symbol(await out_address.getindex(0))
 
     async def search(self, pattern: bytes) -> list[ProcessSymbol[DarwinSymbolT_co]]:
-        """Return every address `pattern` appears at in the readable memory of the process."""
+        """Return every address `pattern` appears at in the readable memory of the process.
+
+        ```python
+        proc = p.processes.get_by_pid(pid)
+        buf = proc.vm_allocate(0x1000)
+        buf.poke(b"rpcclient-needle")
+        proc.search(b"rpcclient-needle") == [buf]  # True
+        ```
+        """
         task = await type(self).task_read(self)
         self_task = await self._client.symbols.mach_task_self()
         result = []
@@ -3450,9 +4958,16 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return result
 
     async def dump_app(self, output_dir: str | PurePath, chunk_size: int = CHUNK_SIZE) -> None:
-        """
+        """Dump every Mach-O image of the app bundle into the local `output_dir`, decrypted.
+
         Based on:
         https://github.com/AloneMonkey/frida-ios-dump/blob/master/dump.js
+
+        ```python
+        p.load_framework("BackBoardServices")
+        proc = p.processes.launch("com.example.app")
+        proc.dump_app("~/dumps/example")
+        ```
         """
         for image in await type(self).app_images(self):
             relative_name = image.path.split(APP_SUFFIX, 1)[1]
@@ -3524,6 +5039,12 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
     ) -> AsyncGenerator[MachPortInfo]:
         """Enumerate this process's own mach ports, with rights, kobject type and exception handlers.
 
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        async for port in proc.get_mach_ports(resolve_kobjects=True):
+            print(hex(port.name), port.rights, port.kobject.type if port.kobject else None)
+        ```
+
         :param include_thread_info: also collect this task's thread ids.
         :param resolve_kobjects: resolve each port's kernel-object type (IKOT_*); one extra RPC per
             port, so it is off by default (``MachPortInfo.kobject`` stays ``None`` when disabled).
@@ -3534,7 +5055,14 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
             yield port
 
     async def get_mach_port_cross_ref_info(self) -> list[MachPortCrossRefInfo]:
-        """Get all allocated mach ports and cross-refs to get the recv right owner"""
+        """Get all allocated mach ports and cross-refs to get the recv right owner
+
+        ```python
+        proc = p.processes.get_by_basename("Finder")
+        for ref in proc.get_mach_port_cross_ref_info():
+            print(hex(ref.name), ref.rights, ref.recv_right_pid, ref.recv_right_proc_name)
+        ```
+        """
         own_ports: list[MachPortInfo] = []
         cross_refs_info: dict[int, list[MachPortInfo]] = {}
         async for port in self._client.processes.get_mach_ports():
@@ -3558,7 +5086,13 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         ]
 
     async def get_memgraph_snapshot(self) -> bytes:
-        """Return a memory graph snapshot as plist bytes."""
+        """Return a memory graph snapshot as plist bytes.
+
+        ```python
+        snapshot = p.processes.get_by_pid(pid).get_memgraph_snapshot()
+        snapshot[:8]  # b'bplist00'
+        ```
+        """
         scanner = None
         try:
             # first attempt via new API
@@ -3587,7 +5121,7 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         path = getattr(self, "_path", "<not cached yet>")
 
         return f"<{self.__class__.__name__} PID:{self.pid} PATH:{path}>"
-```
+````
 
 #### pid
 
@@ -3597,6 +5131,10 @@ pid: int
 
 get pid
 
+```
+p.processes.get_by_basename("launchd").pid  # 1
+```
+
 #### kill
 
 ```
@@ -3605,13 +5143,26 @@ kill(sig: int = SIGTERM) -> None
 
 Send a signal to the remote process.
 
+```
+result = p.spawn(["/bin/sleep", "60"], stdin="", stdout=None, background=True)
+proc = p.processes.get_by_pid(result.pid)
+proc.kill()  # SIGTERM; pass another signal to override, e.g. proc.kill(SIGKILL)
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def kill(self, sig: int = SIGTERM) -> None:
-    """Send a signal to the remote process."""
+    """Send a signal to the remote process.
+
+    ```python
+    result = p.spawn(["/bin/sleep", "60"], stdin="", stdout=None, background=True)
+    proc = p.processes.get_by_pid(result.pid)
+    proc.kill()  # SIGTERM; pass another signal to override, e.g. proc.kill(SIGKILL)
+    ```
+    """
     return await self._client.processes.kill(self._pid, sig)
-```
+````
 
 #### waitpid
 
@@ -3621,13 +5172,28 @@ waitpid(flags: int = 0) -> int
 
 Wait for the remote process to change state and return status.
 
-Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+Only children of the server can be waited for. `flags` takes the waitpid(2) options (1 is WNOHANG).
 
 ```
-async def waitpid(self, flags: int = 0) -> int:
-    """Wait for the remote process to change state and return status."""
-    return await self._client.processes.waitpid(self._pid, flags)
+proc = p.processes.get_by_pid(pid)
+proc.waitpid(1)  # 0 while the child is still running
 ```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+````
+async def waitpid(self, flags: int = 0) -> int:
+    """Wait for the remote process to change state and return status.
+
+    Only children of the server can be waited for. `flags` takes the waitpid(2) options (1 is WNOHANG).
+
+    ```python
+    proc = p.processes.get_by_pid(pid)
+    proc.waitpid(1)  # 0 while the child is still running
+    ```
+    """
+    return await self._client.processes.waitpid(self._pid, flags)
+````
 
 #### suspend
 
@@ -3637,14 +5203,27 @@ suspend() -> None
 
 Suspend the remote process (undo with `resume()`).
 
+```
+proc = p.processes.get_by_pid(pid)
+proc.suspend()
+proc.resume()
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def suspend(self) -> None:
-    """Suspend the remote process (undo with `resume()`)."""
+    """Suspend the remote process (undo with `resume()`).
+
+    ```python
+    proc = p.processes.get_by_pid(pid)
+    proc.suspend()
+    proc.resume()
+    ```
+    """
     if await self._client.symbols.pid_suspend(self._pid):
         await self._client.raise_errno_exception(f"pid_suspend({self._pid}) failed")
-```
+````
 
 #### resume
 
@@ -3654,14 +5233,27 @@ resume() -> None
 
 Resume a process suspended by `suspend()`.
 
+```
+proc = p.processes.get_by_pid(pid)
+proc.suspend()
+proc.resume()
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def resume(self) -> None:
-    """Resume a process suspended by `suspend()`."""
+    """Resume a process suspended by `suspend()`.
+
+    ```python
+    proc = p.processes.get_by_pid(pid)
+    proc.suspend()
+    proc.resume()
+    ```
+    """
     if await self._client.symbols.pid_resume(self._pid):
         await self._client.raise_errno_exception(f"pid_resume({self._pid}) failed")
-```
+````
 
 #### vm_protect
 
@@ -3671,16 +5263,31 @@ vm_protect(address: int, size: int, protection: int, set_maximum: bool = False) 
 
 Set the protection (VM_PROT\_\* bits) of a memory range in the remote process.
 
+```
+proc = p.processes.get_by_pid(pid)
+buf = proc.vm_allocate(0x1000)
+proc.vm_protect(buf, 0x1000, VM_PROT_READ)
+buf.poke(b"x")  # raises BadReturnValueError: the page is read-only now
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def vm_protect(self, address: int, size: int, protection: int, set_maximum: bool = False) -> None:
-    """Set the protection (VM_PROT_* bits) of a memory range in the remote process."""
+    """Set the protection (VM_PROT_* bits) of a memory range in the remote process.
+
+    ```python
+    proc = p.processes.get_by_pid(pid)
+    buf = proc.vm_allocate(0x1000)
+    proc.vm_protect(buf, 0x1000, VM_PROT_READ)
+    buf.poke(b"x")  # raises BadReturnValueError: the page is read-only now
+    ```
+    """
     if await self._client.symbols.mach_vm_protect(
         await type(self).task(self), address, size, set_maximum, protection
     ):
         raise BadReturnValueError("mach_vm_protect() failed")
-```
+````
 
 #### peek
 
@@ -3690,11 +5297,24 @@ peek(address: int, size: int) -> bytes
 
 peek at memory address
 
+```
+proc = p.processes.get_by_basename("Finder")
+base = proc.images()[0].address
+proc.peek(base, 4)  # b'\xcf\xfa\xed\xfe'
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def peek(self, address: int, size: int) -> bytes:
-    """peek at memory address"""
+    r"""peek at memory address
+
+    ```python
+    proc = p.processes.get_by_basename("Finder")
+    base = proc.images()[0].address
+    proc.peek(base, 4)  # b'\xcf\xfa\xed\xfe'
+    ```
+    """
     async with self._client.safe_malloc(size) as buf, self._client.safe_malloc(8) as p_size:
         await p_size.setindex(0, size)
         if await self._client.symbols.vm_read_overwrite(
@@ -3702,7 +5322,7 @@ async def peek(self, address: int, size: int) -> bytes:
         ):
             raise BadReturnValueError("vm_read() failed")
         return await buf.peek(size)
-```
+````
 
 #### peek_str
 
@@ -3712,11 +5332,26 @@ peek_str(address: int, encoding='utf-8') -> str
 
 peek string at memory address
 
+```
+proc = p.processes.get_by_pid(pid)
+buf = proc.vm_allocate(0x1000)
+proc.poke(buf, b"hello\x00")
+proc.peek_str(buf)  # 'hello'
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def peek_str(self, address: int, encoding="utf-8") -> str:
-    """peek string at memory address"""
+    r"""peek string at memory address
+
+    ```python
+    proc = p.processes.get_by_pid(pid)
+    buf = proc.vm_allocate(0x1000)
+    proc.poke(buf, b"hello\x00")
+    proc.peek_str(buf)  # 'hello'
+    ```
+    """
     size = self.PEEK_STR_CHUNK_SIZE
     buf = b""
 
@@ -3730,7 +5365,7 @@ async def peek_str(self, address: int, encoding="utf-8") -> str:
             size = size // 2
     else:
         raise RuntimeError("Failed to find string terminator")
-```
+````
 
 #### poke
 
@@ -3740,14 +5375,29 @@ poke(address: int, buf: bytes) -> None
 
 poke at memory address
 
+```
+proc = p.processes.get_by_pid(pid)
+buf = proc.vm_allocate(0x1000)
+proc.poke(buf, b"hello\x00")
+proc.peek(buf, 5)  # b'hello'
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def poke(self, address: int, buf: bytes) -> None:
-    """poke at memory address"""
+    r"""poke at memory address
+
+    ```python
+    proc = p.processes.get_by_pid(pid)
+    buf = proc.vm_allocate(0x1000)
+    proc.poke(buf, b"hello\x00")
+    proc.peek(buf, 5)  # b'hello'
+    ```
+    """
     if await self._client.symbols.vm_write(await type(self).task(self), address, buf, len(buf)):
         raise BadReturnValueError("vm_write() failed")
-```
+````
 
 #### get_symbol_name
 
@@ -3757,18 +5407,31 @@ get_symbol_name(address: int) -> str
 
 Resolve a symbol name for the given address.
 
+```
+proc = p.processes.get_by_basename("Finder")
+address = proc.get_symbol_address("malloc", "libsystem_malloc.dylib")
+proc.get_symbol_name(address)  # 'malloc'
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def get_symbol_name(self, address: int) -> str:
-    """Resolve a symbol name for the given address."""
+    """Resolve a symbol name for the given address.
+
+    ```python
+    proc = p.processes.get_by_basename("Finder")
+    address = proc.get_symbol_address("malloc", "libsystem_malloc.dylib")
+    proc.get_symbol_name(address)  # 'malloc'
+    ```
+    """
     if self._client.arch != ARCH_ARM64:
         raise NotImplementedError("implemented only on ARCH_ARM64")
     result = await (await type(self).vmu_object_identifier(self)).objc_call_raw("symbolForAddress:", address)
     if result.x0 == 0 and result.x1 == 0:
         raise SymbolAbsentError()
     return await (await self._client.symbols.CSSymbolGetName(result.x0, result.x1)).peek_str()
-```
+````
 
 #### get_symbol_image
 
@@ -3778,18 +5441,29 @@ get_symbol_image(name: str) -> Image
 
 Find the image containing the named symbol.
 
+```
+proc = p.processes.get_by_basename("Finder")
+proc.get_symbol_image("malloc").path  # '/usr/lib/system/libsystem_malloc.dylib'
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def get_symbol_image(self, name: str) -> Image:
-    """Find the image containing the named symbol."""
+    """Find the image containing the named symbol.
+
+    ```python
+    proc = p.processes.get_by_basename("Finder")
+    proc.get_symbol_image("malloc").path  # '/usr/lib/system/libsystem_malloc.dylib'
+    ```
+    """
     for image in await type(self).images(self):
         result = await self.get_symbol_address(name, posixpath.basename(image.path))
         if result:
             return image
 
     raise ProcessSymbolAbsentError()
-```
+````
 
 #### get_symbol_class_info
 
@@ -3799,13 +5473,30 @@ get_symbol_class_info(address: int) -> DarwinSymbolT_co
 
 Return Objective-C class info for the given address.
 
-Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+The address must point at a live Objective-C object of the process.
 
 ```
-async def get_symbol_class_info(self, address: int) -> DarwinSymbolT_co:
-    """Return Objective-C class info for the given address."""
-    return await (await type(self).vmu_object_identifier(self)).objc_call("classInfoForMemory:length:", address, 8)
+obj = p.symbols.objc_getClass("NSObject").objc_call("new")
+info = p.processes.get_self().get_symbol_class_info(obj)
+info.objc_call("className").py(str)  # 'NSObject'
 ```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
+
+````
+async def get_symbol_class_info(self, address: int) -> DarwinSymbolT_co:
+    """Return Objective-C class info for the given address.
+
+    The address must point at a live Objective-C object of the process.
+
+    ```python
+    obj = p.symbols.objc_getClass("NSObject").objc_call("new")
+    info = p.processes.get_self().get_symbol_class_info(obj)
+    info.objc_call("className").py(str)  # 'NSObject'
+    ```
+    """
+    return await (await type(self).vmu_object_identifier(self)).objc_call("classInfoForMemory:length:", address, 8)
+````
 
 #### get_symbol_address
 
@@ -3815,13 +5506,26 @@ get_symbol_address(name: str, lib: str | None = None) -> DarwinSymbolT_co | Proc
 
 Resolve a symbol address, optionally within a library.
 
+```
+proc = p.processes.get_by_basename("Finder")
+proc.get_symbol_address("malloc", "libsystem_malloc.dylib")  # <ProcessSymbol: 0x...>
+proc.get_symbol_address("malloc")  # the same, after searching every loaded image
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def get_symbol_address(
     self, name: str, lib: str | None = None
 ) -> DarwinSymbolT_co | ProcessSymbol[DarwinSymbolT_co]:
-    """Resolve a symbol address, optionally within a library."""
+    """Resolve a symbol address, optionally within a library.
+
+    ```python
+    proc = p.processes.get_by_basename("Finder")
+    proc.get_symbol_address("malloc", "libsystem_malloc.dylib")  # <ProcessSymbol: 0x...>
+    proc.get_symbol_address("malloc")  # the same, after searching every loaded image
+    ```
+    """
     if lib is not None:
         address = (
             await (await type(self).vmu_object_identifier(self)).objc_call("addressOfSymbol:inLibrary:", name, lib)
@@ -3832,7 +5536,7 @@ async def get_symbol_address(
 
     image = await self.get_symbol_image(name)
     return await self.get_symbol_address(name, posixpath.basename(image.path))
-```
+````
 
 #### loaded_classes
 
@@ -3842,11 +5546,24 @@ loaded_classes() -> AsyncGenerator[LoadedClass]
 
 Yield realized Objective-C classes for the process.
 
+```
+proc = p.processes.get_by_basename("Finder")
+async for cls in proc.loaded_classes():
+    print(cls.name, cls.type_name, cls.binary_path)
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def loaded_classes(self) -> AsyncGenerator[LoadedClass]:
-    """Yield realized Objective-C classes for the process."""
+    """Yield realized Objective-C classes for the process.
+
+    ```python
+    proc = p.processes.get_by_basename("Finder")
+    async for cls in proc.loaded_classes():
+        print(cls.name, cls.type_name, cls.binary_path)
+    ```
+    """
     realized_classes = await (await type(self).vmu_object_identifier(self)).objc_call("realizedClasses")
 
     for i in range(1, await realized_classes.objc_call("count") + 1):
@@ -3855,7 +5572,7 @@ async def loaded_classes(self) -> AsyncGenerator[LoadedClass]:
         type_name = await (await class_info.objc_call("typeName")).py(str)
         binary_path = await (await class_info.objc_call("binaryPath")).py(str)
         yield LoadedClass(name=name, type_name=type_name, binary_path=binary_path)
-```
+````
 
 #### images
 
@@ -3865,11 +5582,26 @@ images() -> list[Image]
 
 get loaded image list
 
+```
+proc = p.processes.get_by_basename("Finder")
+image = proc.images()[0]
+image.path  # '/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder'
+image.address.peek(4)  # b'\xcf\xfa\xed\xfe'
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def images(self) -> list[Image]:
-    """get loaded image list"""
+    r"""get loaded image list
+
+    ```python
+    proc = p.processes.get_by_basename("Finder")
+    image = proc.images()[0]
+    image.path  # '/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder'
+    image.address.peek(4)  # b'\xcf\xfa\xed\xfe'
+    ```
+    """
     result = []
 
     async with (
@@ -3890,7 +5622,7 @@ async def images(self) -> list[Image]:
         path = await self.peek_str(image.imageFilePath)
         result.append(Image(address=self.get_process_symbol(image.imageLoadAddress), path=path))
     return result
-```
+````
 
 #### app_images
 
@@ -3900,13 +5632,26 @@ app_images() -> list[Image]
 
 Return images that belong to the app bundle.
 
+```
+proc = p.processes.get_by_basename("Finder")
+[image.path for image in proc.app_images()]
+# ['/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder']
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def app_images(self) -> list[Image]:
-    """Return images that belong to the app bundle."""
+    """Return images that belong to the app bundle.
+
+    ```python
+    proc = p.processes.get_by_basename("Finder")
+    [image.path for image in proc.app_images()]
+    # ['/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder']
+    ```
+    """
     return [image for image in await type(self).images(self) if APP_SUFFIX in image.path]
-```
+````
 
 #### threads
 
@@ -3916,11 +5661,22 @@ threads() -> list[Thread]
 
 Return the list of threads in the process.
 
+```
+proc = p.processes.get_by_basename("Finder")
+proc.threads()  # [<ArmThread64 TID:...>, ...]
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def threads(self) -> list[Thread]:
-    """Return the list of threads in the process."""
+    """Return the list of threads in the process.
+
+    ```python
+    proc = p.processes.get_by_basename("Finder")
+    proc.threads()  # [<ArmThread64 TID:...>, ...]
+    ```
+    """
     result = []
 
     async with self._client.safe_malloc(8) as threads, self._client.safe_malloc(4) as count:
@@ -3933,7 +5689,7 @@ async def threads(self) -> list[Thread]:
             result.append(self._thread_class(self._client, tid))
 
     return result
-```
+````
 
 #### fds
 
@@ -3943,11 +5699,26 @@ fds() -> list[Fd]
 
 get a list of process opened file descriptors
 
+```
+from rpcclient.clients.darwin.subsystems.processes import FileFd
+
+proc = p.processes.get_by_basename("Finder")
+[fd.path for fd in proc.fds() if isinstance(fd, FileFd)]
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def fds(self) -> list[Fd]:
-    """get a list of process opened file descriptors"""
+    """get a list of process opened file descriptors
+
+    ```python
+    from rpcclient.clients.darwin.subsystems.processes import FileFd
+
+    proc = p.processes.get_by_basename("Finder")
+    [fd.path for fd in proc.fds() if isinstance(fd, FileFd)]
+    ```
+    """
     result = []
     for fdstruct in await self.fd_structs():
         fd = fdstruct.fd
@@ -3987,7 +5758,7 @@ async def fds(self) -> list[Fd]:
                 result.append(UnixFd(fd=fd.proc_fd, path=parsed.psi.soi_proto.unsi_addr.ua_sun.sun_path))
 
     return result
-```
+````
 
 #### fd_structs
 
@@ -3997,11 +5768,26 @@ fd_structs() -> list[FdStruct]
 
 get a list of process opened file descriptors as raw structs
 
+```
+proc = p.processes.get_by_basename("Finder")
+entry = proc.fd_structs()[0]
+entry.fd.proc_fd, entry.fd.proc_fdtype  # (0, 1), 1 being PROX_FDTYPE_VNODE
+entry.struct.pvip.vip_path  # '/dev/null'
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def fd_structs(self) -> list[FdStruct]:
-    """get a list of process opened file descriptors as raw structs"""
+    """get a list of process opened file descriptors as raw structs
+
+    ```python
+    proc = p.processes.get_by_basename("Finder")
+    entry = proc.fd_structs()[0]
+    entry.fd.proc_fd, entry.fd.proc_fdtype  # (0, 1), 1 being PROX_FDTYPE_VNODE
+    entry.struct.pvip.vip_path  # '/dev/null'
+    ```
+    """
     result = []
     size = await self._client.symbols.proc_pidinfo(self.pid, PROC_PIDLISTFDS, 0, 0, 0)
 
@@ -4081,7 +5867,7 @@ async def fd_structs(self) -> list[FdStruct]:
                     result.append(FdStruct(fd=fd, struct=pshm_fdinfo.parse(await vi_buf.peek(pshm_fdinfo.SIZE))))
 
         return result
-```
+````
 
 #### task_all_info
 
@@ -4089,20 +5875,33 @@ async def fd_structs(self) -> list[FdStruct]:
 task_all_info() -> proc_taskallinfo
 ```
 
-get a list of process opened file descriptors
+Return the process's BSD and task info (`proc_taskallinfo`) via proc_pidinfo(PROC_PIDTASKALLINFO).
+
+```
+info = p.processes.get_by_basename("Finder").task_all_info()
+info.pbsd.pbi_name  # 'Finder'
+info.ptinfo.pti_threadnum
+```
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def task_all_info(self) -> proc_taskallinfo:
-    """get a list of process opened file descriptors"""
+    """Return the process's BSD and task info (`proc_taskallinfo`) via proc_pidinfo(PROC_PIDTASKALLINFO).
+
+    ```python
+    info = p.processes.get_by_basename("Finder").task_all_info()
+    info.pbsd.pbi_name  # 'Finder'
+    info.ptinfo.pti_threadnum
+    ```
+    """
     async with self._client.safe_malloc(proc_taskallinfo.SIZE) as pti:
         if not await self._client.symbols.proc_pidinfo(
             self.pid, PROC_PIDTASKALLINFO, 0, pti, proc_taskallinfo.SIZE
         ):
             raise BadReturnValueError("proc_pidinfo(PROC_PIDTASKALLINFO) failed")
         return await pti.parse(proc_taskallinfo)
-```
+````
 
 #### task_vm_info
 
@@ -4112,11 +5911,22 @@ task_vm_info() -> task_vm_info_data_t
 
 get TASK_VM_INFO via task_info.
 
+```
+info = p.processes.get_by_basename("Finder").task_vm_info()
+info.phys_footprint, info.resident_size, info.region_count
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def task_vm_info(self) -> task_vm_info_data_t:
-    """get TASK_VM_INFO via task_info."""
+    """get TASK_VM_INFO via task_info.
+
+    ```python
+    info = p.processes.get_by_basename("Finder").task_vm_info()
+    info.phys_footprint, info.resident_size, info.region_count
+    ```
+    """
     async with (
         self._client.safe_malloc(task_vm_info_data_t.SIZE) as vm_info,
         self._client.safe_calloc(8) as count,
@@ -4125,7 +5935,7 @@ async def task_vm_info(self) -> task_vm_info_data_t:
         if await self._client.symbols.task_info(await type(self).task_read(self), TASK_VM_INFO, vm_info, count):
             raise BadReturnValueError("task_info(TASK_VM_INFO) failed")
         return await vm_info.parse(task_vm_info_data_t)
-```
+````
 
 #### backtraces
 
@@ -4135,11 +5945,24 @@ backtraces() -> list[Backtrace]
 
 Collect backtraces for all threads in the process.
 
+```
+backtrace = p.processes.get_by_basename("Finder").backtraces()[0]
+backtrace.thread_id
+[frame.symbol_name for frame in backtrace.frames]  # ['mach_msg2_trap', ...]
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def backtraces(self) -> list[Backtrace]:
-    """Collect backtraces for all threads in the process."""
+    """Collect backtraces for all threads in the process.
+
+    ```python
+    backtrace = p.processes.get_by_basename("Finder").backtraces()[0]
+    backtrace.thread_id
+    [frame.symbol_name for frame in backtrace.frames]  # ['mach_msg2_trap', ...]
+    ```
+    """
     result = []
     backtraces = await (await self._client.symbols.objc_getClass("VMUSampler")).objc_call(
         "sampleAllThreadsOfTask:", await type(self).task_read(self)
@@ -4148,7 +5971,7 @@ async def backtraces(self) -> list[Backtrace]:
         bt = await backtraces.objc_call("objectAtIndex:", i)
         result.append(await Backtrace._from_backtrace(bt))
     return result
-```
+````
 
 #### vmu_proc_info
 
@@ -4158,17 +5981,28 @@ vmu_proc_info() -> DarwinSymbolT_co
 
 Return the VMUProcInfo object for this task.
 
+```
+info = p.processes.get_by_basename("Finder").vmu_proc_info()
+info.objc_call("arguments").py(list)
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 @cached_async_method
 async def vmu_proc_info(self) -> DarwinSymbolT_co:
-    """Return the VMUProcInfo object for this task."""
+    """Return the VMUProcInfo object for this task.
+
+    ```python
+    info = p.processes.get_by_basename("Finder").vmu_proc_info()
+    info.objc_call("arguments").py(list)
+    ```
+    """
     VMUProcInfo = await self._client.symbols.objc_getClass("VMUProcInfo")
     return await (await (VMUProcInfo).objc_call("alloc")).objc_call(
         "initWithTask:", await type(self).task_read(self)
     )
-```
+````
 
 #### vmu_region_identifier
 
@@ -4178,18 +6012,29 @@ vmu_region_identifier() -> DarwinSymbolT_co
 
 Return the VMUVMRegionIdentifier object for this task.
 
+```
+identifier = p.processes.get_by_basename("Finder").vmu_region_identifier()
+identifier.objc_call("regions").objc_call("count")
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 @cached_async_method
 async def vmu_region_identifier(self) -> DarwinSymbolT_co:
-    """Return the VMUVMRegionIdentifier object for this task."""
+    """Return the VMUVMRegionIdentifier object for this task.
+
+    ```python
+    identifier = p.processes.get_by_basename("Finder").vmu_region_identifier()
+    identifier.objc_call("regions").objc_call("count")
+    ```
+    """
 
     VMUVMRegionIdentifier = await self._client.symbols.objc_getClass("VMUVMRegionIdentifier")
     return await (await (VMUVMRegionIdentifier).objc_call("alloc")).objc_call(
         "initWithTask:", await type(self).task_read(self)
     )
-```
+````
 
 #### vmu_object_identifier
 
@@ -4199,17 +6044,28 @@ vmu_object_identifier() -> DarwinSymbolT_co
 
 Return the VMUObjectIdentifier object for this task.
 
+```
+identifier = p.processes.get_by_basename("Finder").vmu_object_identifier()
+identifier.objc_call("realizedClasses").objc_call("count")
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 @cached_async_method
 async def vmu_object_identifier(self) -> DarwinSymbolT_co:
-    """Return the VMUObjectIdentifier object for this task."""
+    """Return the VMUObjectIdentifier object for this task.
+
+    ```python
+    identifier = p.processes.get_by_basename("Finder").vmu_object_identifier()
+    identifier.objc_call("realizedClasses").objc_call("count")
+    ```
+    """
     VMUObjectIdentifier = await self._client.symbols.objc_getClass("VMUObjectIdentifier")
     return await (await (VMUObjectIdentifier).objc_call("alloc")).objc_call(
         "initWithTask:", await type(self).task_read(self)
     )
-```
+````
 
 #### symbolicator
 
@@ -4219,17 +6075,28 @@ symbolicator() -> Symbolicator[DarwinSymbolT_co]
 
 Return a symbolicator for this task.
 
+```
+symbolicator = p.processes.get_by_basename("Finder").symbolicator()
+symbolicator.get_symbol_owner("libsystem_malloc.dylib").get_symbol_address("malloc")
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 @cached_async_method
 async def symbolicator(self) -> Symbolicator[DarwinSymbolT_co]:
-    """Return a symbolicator for this task."""
+    """Return a symbolicator for this task.
+
+    ```python
+    symbolicator = p.processes.get_by_basename("Finder").symbolicator()
+    symbolicator.get_symbol_owner("libsystem_malloc.dylib").get_symbol_address("malloc")
+    ```
+    """
     symbolicator = await self._client.symbols.CSSymbolicatorCreateWithTask(
         await type(self).task_read(self), return_raw=True
     )
     return Symbolicator(self._client, self, symbolicator.x0, symbolicator.x1)
-```
+````
 
 #### task_read
 
@@ -4239,12 +6106,23 @@ task_read() -> int
 
 Return the task read port for this process.
 
+```
+task = p.processes.get_by_basename("Finder").task_read()
+task  # a mach port name (int), valid inside the server process
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 @cached_async_method
 async def task_read(self) -> int:
-    """Return the task read port for this process."""
+    """Return the task read port for this process.
+
+    ```python
+    task = p.processes.get_by_basename("Finder").task_read()
+    task  # a mach port name (int), valid inside the server process
+    ```
+    """
     self_task_port = await self._client.symbols.mach_task_self()
 
     if self.pid == await self._client.get_pid():
@@ -4255,7 +6133,7 @@ async def task_read(self) -> int:
         if ret:
             raise BadReturnValueError("task_read_for_pid() failed")
         return (await p_task.getindex(0)).c_int64
-```
+````
 
 #### task
 
@@ -4265,12 +6143,25 @@ task() -> int
 
 Return the full task port for this process.
 
+```
+proc = p.processes.get_by_pid(pid)
+p.symbols.task_suspend(proc.task())
+p.symbols.task_resume(proc.task())
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 @cached_async_method
 async def task(self) -> int:
-    """Return the full task port for this process."""
+    """Return the full task port for this process.
+
+    ```python
+    proc = p.processes.get_by_pid(pid)
+    p.symbols.task_suspend(proc.task())
+    p.symbols.task_resume(proc.task())
+    ```
+    """
     self_task_port = await self._client.symbols.mach_task_self()
 
     if self.pid == await self._client.get_pid():
@@ -4280,7 +6171,7 @@ async def task(self) -> int:
         if await self._client.symbols.task_for_pid(self_task_port, self.pid, p_task):
             raise BadReturnValueError("task_for_pid() failed")
         return (await p_task.getindex(0)).c_int64
-```
+````
 
 #### path
 
@@ -4290,16 +6181,25 @@ path() -> str | None
 
 call proc_pidpath(filename, ...) at remote. review xnu header for more details.
 
+```
+p.processes.get_by_pid(1).path()  # '/sbin/launchd'
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 @cached_async_method
 async def path(self) -> str | None:
-    """call proc_pidpath(filename, ...) at remote. review xnu header for more details."""
+    """call proc_pidpath(filename, ...) at remote. review xnu header for more details.
+
+    ```python
+    p.processes.get_by_pid(1).path()  # '/sbin/launchd'
+    ```
+    """
     async with self._client.safe_malloc(MAXPATHLEN) as path:
         path_len = await self._client.symbols.proc_pidpath(self.pid, path, MAXPATHLEN)
         return (await path.peek(path_len)).decode() if path_len else None
-```
+````
 
 #### basename
 
@@ -4309,15 +6209,24 @@ basename() -> str | None
 
 Return the basename of the process path.
 
+```
+p.processes.get_by_pid(1).basename()  # 'launchd'
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 @cached_async_method
 async def basename(self) -> str | None:
-    """Return the basename of the process path."""
+    """Return the basename of the process path.
+
+    ```python
+    p.processes.get_by_pid(1).basename()  # 'launchd'
+    ```
+    """
     path = await type(self).path(self)
     return PurePath(path).name if path else None
-```
+````
 
 #### name
 
@@ -4327,13 +6236,22 @@ name() -> str
 
 Return the process name from task info.
 
+```
+p.processes.get_by_pid(1).name()  # 'launchd'
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def name(self) -> str:
-    """Return the process name from task info."""
+    """Return the process name from task info.
+
+    ```python
+    p.processes.get_by_pid(1).name()  # 'launchd'
+    ```
+    """
     return (await self._get_pbsd()).pbi_name
-```
+````
 
 #### bundle_id
 
@@ -4345,15 +6263,25 @@ Return the process's code-signing identity via `csops(CS_OPS_IDENTITY)`.
 
 For a signed app or daemon this is its bundle identifier (e.g. `com.apple.CrashReporter`) - the domain its `NSUserDefaults standardUserDefaults` uses. None if the process is unsigned or has no identity. Works for daemons too, unlike `SBSCopyDisplayIdentifierForProcessID`.
 
+```
+p.processes.get_by_basename("Finder").bundle_id()  # 'com.apple.finder'
+p.processes.get_by_basename("trustd").bundle_id()  # 'com.apple.trustd'
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def bundle_id(self) -> str | None:
     """Return the process's code-signing identity via ``csops(CS_OPS_IDENTITY)``.
 
     For a signed app or daemon this is its bundle identifier (e.g. ``com.apple.CrashReporter``) -
     the domain its ``NSUserDefaults standardUserDefaults`` uses. None if the process is unsigned
     or has no identity. Works for daemons too, unlike ``SBSCopyDisplayIdentifierForProcessID``.
+
+    ```python
+    p.processes.get_by_basename("Finder").bundle_id()  # 'com.apple.finder'
+    p.processes.get_by_basename("trustd").bundle_id()  # 'com.apple.trustd'
+    ```
     """
     size = 1024
     async with self._client.safe_malloc(size) as buf:
@@ -4362,7 +6290,7 @@ async def bundle_id(self) -> str | None:
         # blob layout: uint32 type, uint32 length (big-endian), then the identity C-string
         identity = (await buf.peek(size))[8:].split(b"\x00", 1)[0]
     return identity.decode() if identity else None
-```
+````
 
 #### entitlements
 
@@ -4372,11 +6300,22 @@ entitlements() -> dict
 
 Return the entitlements the kernel holds for the running process ({} if it has none).
 
+```
+entitlements = p.processes.get_by_basename("trustd").entitlements()
+entitlements["application-identifier"]  # 'com.apple.trustd'
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def entitlements(self) -> dict:
-    """Return the entitlements the kernel holds for the running process ({} if it has none)."""
+    """Return the entitlements the kernel holds for the running process ({} if it has none).
+
+    ```python
+    entitlements = p.processes.get_by_basename("trustd").entitlements()
+    entitlements["application-identifier"]  # 'com.apple.trustd'
+    ```
+    """
     size = _CS_BLOB_HEADER_SIZE
     while True:
         async with self._client.safe_calloc(size) as buf:
@@ -4391,7 +6330,7 @@ async def entitlements(self) -> dict:
     return (
         plistlib.loads(blob[_CS_BLOB_HEADER_SIZE:length].rstrip(b"\x00")) if length > _CS_BLOB_HEADER_SIZE else {}
     )
-```
+````
 
 #### is_sandbox_enforced
 
@@ -4403,19 +6342,29 @@ Return whether the kernel enforces any sandbox profile on the process.
 
 This is true for a process under a system profile too, not only for a containerized one.
 
+```
+p.processes.get_by_basename("trustd").is_sandbox_enforced()  # True
+p.processes.get_by_basename("launchd").is_sandbox_enforced()  # False
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def is_sandbox_enforced(self) -> bool:
     """Return whether the kernel enforces any sandbox profile on the process.
 
     This is true for a process under a system profile too, not only for a containerized one.
+
+    ```python
+    p.processes.get_by_basename("trustd").is_sandbox_enforced()  # True
+    p.processes.get_by_basename("launchd").is_sandbox_enforced()  # False
+    ```
     """
     ret = (await self._client.symbols.sandbox_check(self.pid, 0, SANDBOX_FILTER_NONE)).c_int32
     if ret < 0:
         await self._client.raise_errno_exception(f"sandbox_check({self.pid}) failed")
     return ret != 0
-```
+````
 
 #### sandbox_check
 
@@ -4427,15 +6376,27 @@ Return whether the process's sandbox allows `operation` (e.g. "file-read-data", 
 
 `filter_type` is one of SANDBOX_FILTER\_\* and `argument` its value (a path, a mach service name).
 
+```
+proc = p.processes.get_by_basename("trustd")
+proc.sandbox_check("file-write-data", SANDBOX_FILTER_PATH, "/etc/passwd")  # False
+proc.sandbox_check("mach-lookup", SANDBOX_FILTER_GLOBAL_NAME, "com.apple.cfprefsd.daemon")  # True
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def sandbox_check(
     self, operation: str, filter_type: int = SANDBOX_FILTER_NONE, argument: str | None = None
 ) -> bool:
     """Return whether the process's sandbox allows `operation` (e.g. "file-read-data", "mach-lookup").
 
     `filter_type` is one of SANDBOX_FILTER_* and `argument` its value (a path, a mach service name).
+
+    ```python
+    proc = p.processes.get_by_basename("trustd")
+    proc.sandbox_check("file-write-data", SANDBOX_FILTER_PATH, "/etc/passwd")  # False
+    proc.sandbox_check("mach-lookup", SANDBOX_FILTER_GLOBAL_NAME, "com.apple.cfprefsd.daemon")  # True
+    ```
     """
     args = [self.pid, operation, filter_type | SANDBOX_CHECK_NO_REPORT]
     if argument is not None:
@@ -4444,7 +6405,7 @@ async def sandbox_check(
     if ret < 0:
         await self._client.raise_errno_exception(f"sandbox_check({self.pid}, {operation!r}) failed")
     return ret == 0
-```
+````
 
 #### rusage
 
@@ -4454,16 +6415,27 @@ rusage() -> rusage_info_v4
 
 Return the process resource usage (cpu time, footprint, disk io, wakeups) as rusage_info_v4.
 
+```
+usage = p.processes.get_by_basename("Finder").rusage()
+usage.ri_phys_footprint, usage.ri_user_time, usage.ri_system_time
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def rusage(self) -> rusage_info_v4:
-    """Return the process resource usage (cpu time, footprint, disk io, wakeups) as rusage_info_v4."""
+    """Return the process resource usage (cpu time, footprint, disk io, wakeups) as rusage_info_v4.
+
+    ```python
+    usage = p.processes.get_by_basename("Finder").rusage()
+    usage.ri_phys_footprint, usage.ri_user_time, usage.ri_system_time
+    ```
+    """
     async with self._client.safe_malloc(rusage_info_v4.SIZE) as buf:
         if await self._client.symbols.proc_pid_rusage(self.pid, RUSAGE_INFO_V4, buf):
             await self._client.raise_errno_exception(f"proc_pid_rusage({self.pid}) failed")
         return await buf.parse(rusage_info_v4)
-```
+````
 
 #### jetsam_info
 
@@ -4473,11 +6445,22 @@ jetsam_info() -> memorystatus_priority_entry_t
 
 Return the process jetsam priority, memory limit (MB) and state.
 
+```
+info = p.processes.get_by_basename("Finder").jetsam_info()
+info.priority, info.limit, info.state
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def jetsam_info(self) -> memorystatus_priority_entry_t:
-    """Return the process jetsam priority, memory limit (MB) and state."""
+    """Return the process jetsam priority, memory limit (MB) and state.
+
+    ```python
+    info = p.processes.get_by_basename("Finder").jetsam_info()
+    info.priority, info.limit, info.state
+    ```
+    """
     size = memorystatus_priority_entry_t.SIZE
     async with self._client.safe_malloc(size) as buf:
         if (
@@ -4487,7 +6470,7 @@ async def jetsam_info(self) -> memorystatus_priority_entry_t:
         ).c_int32 <= 0:
             await self._client.raise_errno_exception(f"memorystatus_control({self.pid}) failed")
         return await buf.parse(memorystatus_priority_entry_t)
-```
+````
 
 #### cwd
 
@@ -4497,17 +6480,26 @@ cwd() -> str
 
 Return the process current working directory.
 
+```
+p.processes.get_by_pid(1).cwd()  # '/'
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def cwd(self) -> str:
-    """Return the process current working directory."""
+    """Return the process current working directory.
+
+    ```python
+    p.processes.get_by_pid(1).cwd()  # '/'
+    ```
+    """
     size = proc_vnodepathinfo.SIZE
     async with self._client.safe_malloc(size) as buf:
         if await self._client.symbols.proc_pidinfo(self.pid, PROC_PIDVNODEPATHINFO, 0, buf, size) != size:
             await self._client.raise_errno_exception(f"proc_pidinfo(PROC_PIDVNODEPATHINFO) failed for {self.pid}")
         return (await buf.parse(proc_vnodepathinfo)).pvi_cdir.vip_path
-```
+````
 
 #### children
 
@@ -4517,11 +6509,20 @@ children() -> list[Self]
 
 Return the direct children of the process.
 
+```
+p.processes.get_by_pid(1).children()  # [<Process PID:...>, ...]
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def children(self) -> list[Self]:
-    """Return the direct children of the process."""
+    """Return the direct children of the process.
+
+    ```python
+    p.processes.get_by_pid(1).children()  # [<Process PID:...>, ...]
+    ```
+    """
     n = (await self._client.symbols.proc_listpids(PROC_PPID_ONLY, self.pid, 0, 0)).c_int32
     async with self._client.safe_malloc(max(n, 1)) as buf:
         n = (await self._client.symbols.proc_listpids(PROC_PPID_ONLY, self.pid, buf, n)).c_int32
@@ -4529,7 +6530,7 @@ async def children(self) -> list[Self]:
             await self._client.raise_errno_exception(f"proc_listpids(PROC_PPID_ONLY, {self.pid}) failed")
         pids = struct.unpack(f"<{n // 4}I", await buf.peek(n // 4 * 4))
     return [type(self)(self._client, pid) for pid in pids if pid]
-```
+````
 
 #### priority
 
@@ -4539,17 +6540,26 @@ priority() -> int
 
 Return the process scheduling priority (nice value).
 
+```
+p.processes.get_by_pid(1).priority()  # 0
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def priority(self) -> int:
-    """Return the process scheduling priority (nice value)."""
+    """Return the process scheduling priority (nice value).
+
+    ```python
+    p.processes.get_by_pid(1).priority()  # 0
+    ```
+    """
     await self._client.set_errno(0)
     ret = (await self._client.symbols.getpriority(PRIO_PROCESS, self.pid)).c_int32
     if ret == -1 and await self._client.get_errno():
         await self._client.raise_errno_exception(f"getpriority({self.pid}) failed")
     return ret
-```
+````
 
 #### set_priority
 
@@ -4559,14 +6569,27 @@ set_priority(priority: int) -> None
 
 Set the process scheduling priority (nice value).
 
+```
+proc = p.processes.get_by_pid(pid)
+proc.set_priority(10)
+proc.priority()  # 10
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def set_priority(self, priority: int) -> None:
-    """Set the process scheduling priority (nice value)."""
+    """Set the process scheduling priority (nice value).
+
+    ```python
+    proc = p.processes.get_by_pid(pid)
+    proc.set_priority(10)
+    proc.priority()  # 10
+    ```
+    """
     if await self._client.symbols.setpriority(PRIO_PROCESS, self.pid, priority):
         await self._client.raise_errno_exception(f"setpriority({self.pid}, {priority}) failed")
-```
+````
 
 #### ppid
 
@@ -4576,13 +6599,22 @@ ppid() -> int
 
 Return the parent process id.
 
+```
+p.processes.get_by_basename("Finder").ppid()  # 1
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def ppid(self) -> int:
-    """Return the parent process id."""
+    """Return the parent process id.
+
+    ```python
+    p.processes.get_by_basename("Finder").ppid()  # 1
+    ```
+    """
     return (await self._get_pbsd()).pbi_ppid
-```
+````
 
 #### uid
 
@@ -4592,13 +6624,22 @@ uid() -> int
 
 Return the process user id.
 
+```
+p.processes.get_by_pid(1).uid()  # 0
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def uid(self) -> int:
-    """Return the process user id."""
+    """Return the process user id.
+
+    ```python
+    p.processes.get_by_pid(1).uid()  # 0
+    ```
+    """
     return (await self._get_pbsd()).pbi_uid
-```
+````
 
 #### gid
 
@@ -4608,13 +6649,22 @@ gid() -> int
 
 Return the process group id.
 
+```
+p.processes.get_by_pid(1).gid()  # 0
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def gid(self) -> int:
-    """Return the process group id."""
+    """Return the process group id.
+
+    ```python
+    p.processes.get_by_pid(1).gid()  # 0
+    ```
+    """
     return (await self._get_pbsd()).pbi_gid
-```
+````
 
 #### ruid
 
@@ -4624,13 +6674,22 @@ ruid() -> int
 
 Return the real user id.
 
+```
+p.processes.get_by_pid(1).ruid()  # 0
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def ruid(self) -> int:
-    """Return the real user id."""
+    """Return the real user id.
+
+    ```python
+    p.processes.get_by_pid(1).ruid()  # 0
+    ```
+    """
     return (await self._get_pbsd()).pbi_ruid
-```
+````
 
 #### rgid
 
@@ -4640,13 +6699,22 @@ rgid() -> int
 
 Return the real group id.
 
+```
+p.processes.get_by_pid(1).rgid()  # 0
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def rgid(self) -> int:
-    """Return the real group id."""
+    """Return the real group id.
+
+    ```python
+    p.processes.get_by_pid(1).rgid()  # 0
+    ```
+    """
     return (await self._get_pbsd()).pbi_rgid
-```
+````
 
 #### start_time
 
@@ -4656,11 +6724,20 @@ start_time() -> datetime
 
 Return the process start time.
 
+```
+p.processes.get_by_basename("Finder").start_time()  # datetime.datetime(...)
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def start_time(self) -> datetime:
-    """Return the process start time."""
+    """Return the process start time.
+
+    ```python
+    p.processes.get_by_basename("Finder").start_time()  # datetime.datetime(...)
+    ```
+    """
     if self._start_time is None:
         if self._client.arch != ARCH_ARM64:
             raise NotImplementedError("implemented only on ARCH_ARM64")
@@ -4670,7 +6747,7 @@ async def start_time(self) -> datetime:
         self._start_time = datetime.fromtimestamp(tv_sec + (tv_nsec / (10**9)))
 
     return self._start_time
-```
+````
 
 #### parent
 
@@ -4680,13 +6757,22 @@ parent() -> Self
 
 Return a Process wrapper for the parent pid.
 
+```
+p.processes.get_by_basename("Finder").parent().pid  # 1
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def parent(self) -> Self:
-    """Return a Process wrapper for the parent pid."""
+    """Return a Process wrapper for the parent pid.
+
+    ```python
+    p.processes.get_by_basename("Finder").parent().pid  # 1
+    ```
+    """
     return type(self)(self._client, await type(self).ppid(self))
-```
+````
 
 #### environ
 
@@ -4696,14 +6782,23 @@ environ() -> dict[str, str]
 
 Return the process environment as a `KEY -> VALUE` mapping.
 
+```
+p.processes.get_by_basename("Finder").environ()["HOME"]  # '/Users/...'
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def environ(self) -> dict[str, str]:
-    """Return the process environment as a ``KEY -> VALUE`` mapping."""
+    """Return the process environment as a ``KEY -> VALUE`` mapping.
+
+    ```python
+    p.processes.get_by_basename("Finder").environ()["HOME"]  # '/Users/...'
+    ```
+    """
     entries = await (await (await type(self).vmu_proc_info(self)).objc_call("envVars")).py(list)
     return dict(entry.partition("=")[::2] for entry in entries)
-```
+````
 
 #### arguments
 
@@ -4711,15 +6806,26 @@ async def environ(self) -> dict[str, str]:
 arguments() -> list[str]
 ```
 
-Return the process argument list.
+Return the process argument list (without the executable, argv[0]).
+
+```
+result = p.spawn(["/bin/sleep", "60"], stdin="", stdout=None, background=True)
+p.processes.get_by_pid(result.pid).arguments()  # ['60']
+```
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def arguments(self) -> list[str]:
-    """Return the process argument list."""
+    """Return the process argument list (without the executable, argv[0]).
+
+    ```python
+    result = p.spawn(["/bin/sleep", "60"], stdin="", stdout=None, background=True)
+    p.processes.get_by_pid(result.pid).arguments()  # ['60']
+    ```
+    """
     return await (await (await type(self).vmu_proc_info(self)).objc_call("arguments")).py(list)
-```
+````
 
 #### raw_procargs2
 
@@ -4729,13 +6835,22 @@ raw_procargs2() -> bytes
 
 Return the raw PROCARGS2 sysctl buffer.
 
+```
+p.processes.get_by_basename("Finder").raw_procargs2()[:4]  # b'\x01\x00\x00\x00', argc
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def raw_procargs2(self) -> bytes:
-    """Return the raw PROCARGS2 sysctl buffer."""
+    r"""Return the raw PROCARGS2 sysctl buffer.
+
+    ```python
+    p.processes.get_by_basename("Finder").raw_procargs2()[:4]  # b'\x01\x00\x00\x00', argc
+    ```
+    """
     return await self._client.sysctl.get(CTL.KERN, KERN.PROCARGS2, self.pid)
-```
+````
 
 #### procargs2
 
@@ -4745,13 +6860,24 @@ procargs2() -> procargs2_t
 
 Parse and return the PROCARGS2 buffer.
 
+```
+args = p.processes.get_by_basename("Finder").procargs2()
+args.argc, args.executable  # (1, '/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder')
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def procargs2(self) -> procargs2_t:
-    """Parse and return the PROCARGS2 buffer."""
+    """Parse and return the PROCARGS2 buffer.
+
+    ```python
+    args = p.processes.get_by_basename("Finder").procargs2()
+    args.argc, args.executable  # (1, '/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder')
+    ```
+    """
     return parse_procargs2(await type(self).raw_procargs2(self))
-```
+````
 
 #### preferences
 
@@ -4763,9 +6889,15 @@ Read/write a preference domain as *this* process resolves it (container, uid).
 
 With no `application_id` this is the process's own bundle-id domain - the `standardUserDefaults` domain. See `ProcessPreferences`.
 
+```
+proc = p.processes.get_by_basename("Finder")
+proc.preferences().get_dict()  # the com.apple.finder domain, as a dict
+proc.preferences("com.apple.dock").get_dict()
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 def preferences(
     self, application_id: str | None = None, *, any_user: bool = False
 ) -> "ProcessPreferences[DarwinSymbolT_co]":
@@ -4773,9 +6905,15 @@ def preferences(
 
     With no ``application_id`` this is the process's own bundle-id domain - the
     ``standardUserDefaults`` domain. See ``ProcessPreferences``.
+
+    ```python
+    proc = p.processes.get_by_basename("Finder")
+    proc.preferences().get_dict()  # the com.apple.finder domain, as a dict
+    proc.preferences("com.apple.dock").get_dict()
+    ```
     """
     return ProcessPreferences(self, application_id, any_user=any_user)
-```
+````
 
 #### get_regions
 
@@ -4785,11 +6923,24 @@ get_regions() -> list[Region[DarwinSymbolT_co]]
 
 Return the list of VM regions for the process.
 
+```
+region = p.processes.get_by_basename("Finder").get_regions()[0]
+region.region_type, region.protection, region.protection_max  # ('__TEXT', 'r-x', 'r-x')
+region.start.peek(4)  # b'\xcf\xfa\xed\xfe'
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def get_regions(self) -> list[Region[DarwinSymbolT_co]]:
-    """Return the list of VM regions for the process."""
+    r"""Return the list of VM regions for the process.
+
+    ```python
+    region = p.processes.get_by_basename("Finder").get_regions()[0]
+    region.region_type, region.protection, region.protection_max  # ('__TEXT', 'r-x', 'r-x')
+    region.start.peek(4)  # b'\xcf\xfa\xed\xfe'
+    ```
+    """
     result: list[Region[DarwinSymbolT_co]] = []
 
     # remove the '()' wrapping the list:
@@ -4847,7 +6998,7 @@ async def get_regions(self) -> list[Region[DarwinSymbolT_co]]:
         )
 
     return result
-```
+````
 
 #### regions
 
@@ -4857,13 +7008,26 @@ regions() -> list[Region[DarwinSymbolT_co]]
 
 Return the list of VM regions for the process.
 
+```
+region = p.processes.get_by_basename("Finder").regions()[0]
+region.region_type, region.protection, region.protection_max  # ('__TEXT', 'r-x', 'r-x')
+region.start.peek(4)  # b'\xcf\xfa\xed\xfe'
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def regions(self) -> list[Region[DarwinSymbolT_co]]:
-    """Return the list of VM regions for the process."""
+    r"""Return the list of VM regions for the process.
+
+    ```python
+    region = p.processes.get_by_basename("Finder").regions()[0]
+    region.region_type, region.protection, region.protection_max  # ('__TEXT', 'r-x', 'r-x')
+    region.start.peek(4)  # b'\xcf\xfa\xed\xfe'
+    ```
+    """
     return await self.get_regions()
-```
+````
 
 #### cdhash
 
@@ -4873,17 +7037,26 @@ cdhash() -> bytes
 
 Return the code directory hash for the process.
 
+```
+p.processes.get_by_basename("Finder").cdhash().hex()  # 40 hex digits
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def cdhash(self) -> bytes:
-    """Return the code directory hash for the process."""
+    """Return the code directory hash for the process.
+
+    ```python
+    p.processes.get_by_basename("Finder").cdhash().hex()  # 40 hex digits
+    ```
+    """
     async with self._client.safe_malloc(CDHASH_SIZE) as cdhash:
         # by reversing online-auth-agent
         if await self._client.symbols.csops(self.pid, 5, cdhash, CDHASH_SIZE) != 0:
             raise BadReturnValueError(f"failed to get cdhash for {self.pid}")
         return await cdhash.peek(CDHASH_SIZE)
-```
+````
 
 #### get_process_symbol
 
@@ -4893,13 +7066,26 @@ get_process_symbol(address: int) -> ProcessSymbol[DarwinSymbolT_co]
 
 Create a process symbol for the given address.
 
+```
+proc = p.processes.get_by_basename("Finder")
+symbol = proc.get_process_symbol(proc.images()[0].address + 0x10)
+symbol.peek(4)
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 def get_process_symbol(self, address: int) -> ProcessSymbol[DarwinSymbolT_co]:
-    """Create a process symbol for the given address."""
+    """Create a process symbol for the given address.
+
+    ```python
+    proc = p.processes.get_by_basename("Finder")
+    symbol = proc.get_process_symbol(proc.images()[0].address + 0x10)
+    symbol.peek(4)
+    ```
+    """
     return ProcessSymbol(address, self)
-```
+````
 
 #### vm_allocate
 
@@ -4909,18 +7095,33 @@ vm_allocate(size: int) -> ProcessSymbol[DarwinSymbolT_co]
 
 Allocate memory in the target task and return its address.
 
+```
+proc = p.processes.get_by_pid(pid)
+buf = proc.vm_allocate(0x1000)
+buf.poke(b"hello\x00")
+buf.peek_str()  # 'hello'
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def vm_allocate(self, size: int) -> ProcessSymbol[DarwinSymbolT_co]:
-    """Allocate memory in the target task and return its address."""
+    r"""Allocate memory in the target task and return its address.
+
+    ```python
+    proc = p.processes.get_by_pid(pid)
+    buf = proc.vm_allocate(0x1000)
+    buf.poke(b"hello\x00")
+    buf.peek_str()  # 'hello'
+    ```
+    """
     async with self._client.safe_malloc(8) as out_address:
         if await self._client.symbols.vm_allocate(
             await type(self).task(self), out_address, size, VM_FLAGS_ANYWHERE
         ):
             raise BadReturnValueError("vm_allocate() failed")
         return self.get_process_symbol(await out_address.getindex(0))
-```
+````
 
 #### search
 
@@ -4930,11 +7131,26 @@ search(pattern: bytes) -> list[ProcessSymbol[DarwinSymbolT_co]]
 
 Return every address `pattern` appears at in the readable memory of the process.
 
+```
+proc = p.processes.get_by_pid(pid)
+buf = proc.vm_allocate(0x1000)
+buf.poke(b"rpcclient-needle")
+proc.search(b"rpcclient-needle") == [buf]  # True
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def search(self, pattern: bytes) -> list[ProcessSymbol[DarwinSymbolT_co]]:
-    """Return every address `pattern` appears at in the readable memory of the process."""
+    """Return every address `pattern` appears at in the readable memory of the process.
+
+    ```python
+    proc = p.processes.get_by_pid(pid)
+    buf = proc.vm_allocate(0x1000)
+    buf.poke(b"rpcclient-needle")
+    proc.search(b"rpcclient-needle") == [buf]  # True
+    ```
+    """
     task = await type(self).task_read(self)
     self_task = await self._client.symbols.mach_task_self()
     result = []
@@ -4956,7 +7172,7 @@ async def search(self, pattern: bytes) -> list[ProcessSymbol[DarwinSymbolT_co]]:
             finally:
                 await self._client.symbols.vm_deallocate(self_task, data, region.size)
     return result
-```
+````
 
 #### dump_app
 
@@ -4964,15 +7180,30 @@ async def search(self, pattern: bytes) -> list[ProcessSymbol[DarwinSymbolT_co]]:
 dump_app(output_dir: str | PurePath, chunk_size: int = CHUNK_SIZE) -> None
 ```
 
+Dump every Mach-O image of the app bundle into the local `output_dir`, decrypted.
+
 Based on: https://github.com/AloneMonkey/frida-ios-dump/blob/master/dump.js
+
+```
+p.load_framework("BackBoardServices")
+proc = p.processes.launch("com.example.app")
+proc.dump_app("~/dumps/example")
+```
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def dump_app(self, output_dir: str | PurePath, chunk_size: int = CHUNK_SIZE) -> None:
-    """
+    """Dump every Mach-O image of the app bundle into the local `output_dir`, decrypted.
+
     Based on:
     https://github.com/AloneMonkey/frida-ios-dump/blob/master/dump.js
+
+    ```python
+    p.load_framework("BackBoardServices")
+    proc = p.processes.launch("com.example.app")
+    proc.dump_app("~/dumps/example")
+    ```
     """
     for image in await type(self).app_images(self):
         relative_name = image.path.split(APP_SUFFIX, 1)[1]
@@ -5038,7 +7269,7 @@ async def dump_app(self, output_dir: str | PurePath, chunk_size: int = CHUNK_SIZ
                     output_file.seek(crypt_offset, SEEK_SET)
                     output_file.flush()
                     output_file.write(await image.address.peek(crypt_size, crypt_offset))
-```
+````
 
 #### get_mach_ports
 
@@ -5047,6 +7278,12 @@ get_mach_ports(include_thread_info: bool = False, resolve_kobjects: bool = False
 ```
 
 Enumerate this process's own mach ports, with rights, kobject type and exception handlers.
+
+```
+proc = p.processes.get_by_basename("Finder")
+async for port in proc.get_mach_ports(resolve_kobjects=True):
+    print(hex(port.name), port.rights, port.kobject.type if port.kobject else None)
+```
 
 Parameters:
 
@@ -5057,11 +7294,17 @@ Parameters:
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def get_mach_ports(
     self, include_thread_info: bool = False, resolve_kobjects: bool = False
 ) -> AsyncGenerator[MachPortInfo]:
     """Enumerate this process's own mach ports, with rights, kobject type and exception handlers.
+
+    ```python
+    proc = p.processes.get_by_basename("Finder")
+    async for port in proc.get_mach_ports(resolve_kobjects=True):
+        print(hex(port.name), port.rights, port.kobject.type if port.kobject else None)
+    ```
 
     :param include_thread_info: also collect this task's thread ids.
     :param resolve_kobjects: resolve each port's kernel-object type (IKOT_*); one extra RPC per
@@ -5071,7 +7314,7 @@ async def get_mach_ports(
         self.pid, include_thread_info=include_thread_info, resolve_kobjects=resolve_kobjects
     ):
         yield port
-```
+````
 
 #### get_mach_port_cross_ref_info
 
@@ -5081,11 +7324,24 @@ get_mach_port_cross_ref_info() -> list[MachPortCrossRefInfo]
 
 Get all allocated mach ports and cross-refs to get the recv right owner
 
+```
+proc = p.processes.get_by_basename("Finder")
+for ref in proc.get_mach_port_cross_ref_info():
+    print(hex(ref.name), ref.rights, ref.recv_right_pid, ref.recv_right_proc_name)
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def get_mach_port_cross_ref_info(self) -> list[MachPortCrossRefInfo]:
-    """Get all allocated mach ports and cross-refs to get the recv right owner"""
+    """Get all allocated mach ports and cross-refs to get the recv right owner
+
+    ```python
+    proc = p.processes.get_by_basename("Finder")
+    for ref in proc.get_mach_port_cross_ref_info():
+        print(hex(ref.name), ref.rights, ref.recv_right_pid, ref.recv_right_proc_name)
+    ```
+    """
     own_ports: list[MachPortInfo] = []
     cross_refs_info: dict[int, list[MachPortInfo]] = {}
     async for port in self._client.processes.get_mach_ports():
@@ -5107,7 +7363,7 @@ async def get_mach_port_cross_ref_info(self) -> list[MachPortCrossRefInfo]:
         for cross_ref_port_info in cross_refs_info[port.ipc_object]
         if cross_ref_port_info.has_recv_right
     ]
-```
+````
 
 #### get_memgraph_snapshot
 
@@ -5117,11 +7373,22 @@ get_memgraph_snapshot() -> bytes
 
 Return a memory graph snapshot as plist bytes.
 
+```
+snapshot = p.processes.get_by_pid(pid).get_memgraph_snapshot()
+snapshot[:8]  # b'bplist00'
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def get_memgraph_snapshot(self) -> bytes:
-    """Return a memory graph snapshot as plist bytes."""
+    """Return a memory graph snapshot as plist bytes.
+
+    ```python
+    snapshot = p.processes.get_by_pid(pid).get_memgraph_snapshot()
+    snapshot[:8]  # b'bplist00'
+    ```
+    """
     scanner = None
     try:
         # first attempt via new API
@@ -5144,7 +7411,7 @@ async def get_memgraph_snapshot(self) -> bytes:
             # free object scanner so process can resume
             await scanner.objc_call("release")
     return snapshot_graph
-```
+````
 
 ### DarwinProcesses
 
@@ -5154,7 +7421,7 @@ manage processes
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
     """manage processes"""
 
@@ -5166,14 +7433,26 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
     _self_process: Process[DarwinSymbolT_co] | None = None
 
     async def get_self(self) -> Process[DarwinSymbolT_co]:
-        """get self process"""
+        """get self process
+
+        ```python
+        proc = p.processes.get_self()
+        proc.pid == p.get_pid()  # True
+        ```
+        """
         if self._self_process is None:
             self._self_process = Process(self._client, await self._client.get_pid())
 
         return self._self_process
 
     async def get_by_pid(self, pid: int) -> Process[DarwinSymbolT_co]:
-        """get process object by pid"""
+        """get process object by pid
+
+        ```python
+        p.processes.get_by_pid(1).path()  # '/sbin/launchd'
+        p.processes.get_by_pid(99999999)  # raises ArgumentError
+        ```
+        """
         proc_list = await self.list()
         for p in proc_list:
             if p.pid == pid:
@@ -5181,7 +7460,12 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
         raise ArgumentError(f"failed to locate process with pid: {pid}")
 
     async def get_by_basename(self, name: str) -> Process[DarwinSymbolT_co]:
-        """get process object by basename"""
+        """get process object by basename
+
+        ```python
+        p.processes.get_by_basename("launchd").pid  # 1
+        ```
+        """
         proc_list = await self.list()
         for p in proc_list:
             if await type(p).basename(p) == name:
@@ -5189,7 +7473,12 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
         raise ArgumentError(f"failed to locate process with name: {name}")
 
     async def get_by_name(self, name: str) -> Process[DarwinSymbolT_co]:
-        """get process object by name"""
+        """get process object by name
+
+        ```python
+        p.processes.get_by_name("launchd").pid  # 1
+        ```
+        """
         proc_list = await self.list()
         for p in proc_list:
             if await type(p).name(p) == name:
@@ -5197,7 +7486,12 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
         raise ArgumentError(f"failed to locate process with name: {name}")
 
     async def grep(self, name: str) -> list[Process[DarwinSymbolT_co]]:
-        """get process list by basename filter"""
+        """get process list by basename filter
+
+        ```python
+        [proc.basename() for proc in p.processes.grep("Finder")]  # ['Finder']
+        ```
+        """
         result = []
         proc_list = await self.list()
         for p in proc_list:
@@ -5207,7 +7501,12 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
         return result
 
     async def get_processes_by_listening_port(self, port: int) -> list[Process[DarwinSymbolT_co]]:
-        """get a process object listening on the specified port"""
+        """get a process object listening on the specified port
+
+        ```python
+        [proc.basename() for proc in p.processes.get_processes_by_listening_port(5910)]  # ['rpcserver_macosx']
+        ```
+        """
         listening_processes = []
         for process in await self.list():
             try:
@@ -5223,7 +7522,13 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
         return listening_processes
 
     async def lsof(self) -> dict[int, list[Fd]]:
-        """get dictionary of pid to its opened fds"""
+        """get dictionary of pid to its opened fds
+
+        ```python
+        fds = p.processes.lsof()  # {pid: [FileFd(...), Ipv6TcpFd(...), ...], ...}
+        fds[p.get_pid()]
+        ```
+        """
         result = {}
         for process in await self.list():
             try:
@@ -5237,7 +7542,12 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
         return result
 
     async def fuser(self, path: str | PurePath) -> list[Process[DarwinSymbolT_co]]:
-        """get a list of all processes have an open hande to the specified path"""
+        """get a list of all processes have an open hande to the specified path
+
+        ```python
+        [proc.pid for proc in p.processes.fuser("/dev/null")]
+        ```
+        """
         result = []
         proc_list = await self.list()
         for process in proc_list:
@@ -5255,7 +7565,13 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
         return result
 
     async def list(self) -> list[Process[DarwinSymbolT_co]]:
-        """list all currently running processes"""
+        """list all currently running processes
+
+        ```python
+        processes = p.processes.list()
+        [proc.pid for proc in processes]
+        ```
+        """
         n = await self._client.symbols.proc_listallpids(0, 0)
         pid_buf_size = 4 * n
         async with self._client.safe_malloc(pid_buf_size) as pid_buf:
@@ -5269,7 +7585,12 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
             return result
 
     async def disable_watchdog(self) -> None:
-        """Continuously kill watchdogd to keep it disabled."""
+        """Continuously kill watchdogd to keep it disabled.
+
+        ```python
+        p.processes.disable_watchdog()  # never returns: kills watchdogd once a second until interrupted
+        ```
+        """
         while True:
             with contextlib.suppress(ArgumentError):
                 await (await self.get_by_basename("watchdogd")).kill(SIGKILL)
@@ -5280,6 +7601,11 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
         self, include_thread_info: bool = False, resolve_kobjects: bool = False
     ) -> AsyncGenerator[MachPortInfo]:
         """Enumerate all mach ports (heavily inspired by lsmp).
+
+        ```python
+        async for port in p.processes.get_mach_ports():
+            print(port.pid, port.proc_name, hex(port.name), port.rights)
+        ```
 
         :param include_thread_info: also collect each task's thread ids (costs extra RPCs per thread).
         :param resolve_kobjects: resolve every port's kernel-object type (IKOT_*, e.g. TASK_CONTROL /
@@ -5299,6 +7625,11 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
         Unlike :meth:`get_mach_ports` this reads only the target's own IPC space (no processor-set
         walk), so it needs privilege only to read that one task. See :meth:`get_mach_ports` for the
         meaning of ``include_thread_info`` / ``resolve_kobjects``.
+
+        ```python
+        async for port in p.processes.get_pid_mach_ports(1, resolve_kobjects=True):
+            print(hex(port.name), port.rights, port.kobject)
+        ```
         """
         mach_task_self = await self._client.symbols.mach_task_self()
         async with self._client.safe_malloc(8) as p_task:
@@ -5593,7 +7924,7 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
                 return None
             addr = int((await p_kobject.getindex(0)).c_uint32)
             return MachPortKobjectInfo(type_id=kotype, type=ikot_name(kotype), addr=addr)
-```
+````
 
 #### get_self
 
@@ -5603,16 +7934,27 @@ get_self() -> Process[DarwinSymbolT_co]
 
 get self process
 
+```
+proc = p.processes.get_self()
+proc.pid == p.get_pid()  # True
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def get_self(self) -> Process[DarwinSymbolT_co]:
-    """get self process"""
+    """get self process
+
+    ```python
+    proc = p.processes.get_self()
+    proc.pid == p.get_pid()  # True
+    ```
+    """
     if self._self_process is None:
         self._self_process = Process(self._client, await self._client.get_pid())
 
     return self._self_process
-```
+````
 
 #### get_by_pid
 
@@ -5622,17 +7964,28 @@ get_by_pid(pid: int) -> Process[DarwinSymbolT_co]
 
 get process object by pid
 
+```
+p.processes.get_by_pid(1).path()  # '/sbin/launchd'
+p.processes.get_by_pid(99999999)  # raises ArgumentError
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def get_by_pid(self, pid: int) -> Process[DarwinSymbolT_co]:
-    """get process object by pid"""
+    """get process object by pid
+
+    ```python
+    p.processes.get_by_pid(1).path()  # '/sbin/launchd'
+    p.processes.get_by_pid(99999999)  # raises ArgumentError
+    ```
+    """
     proc_list = await self.list()
     for p in proc_list:
         if p.pid == pid:
             return p
     raise ArgumentError(f"failed to locate process with pid: {pid}")
-```
+````
 
 #### get_by_basename
 
@@ -5642,17 +7995,26 @@ get_by_basename(name: str) -> Process[DarwinSymbolT_co]
 
 get process object by basename
 
+```
+p.processes.get_by_basename("launchd").pid  # 1
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def get_by_basename(self, name: str) -> Process[DarwinSymbolT_co]:
-    """get process object by basename"""
+    """get process object by basename
+
+    ```python
+    p.processes.get_by_basename("launchd").pid  # 1
+    ```
+    """
     proc_list = await self.list()
     for p in proc_list:
         if await type(p).basename(p) == name:
             return p
     raise ArgumentError(f"failed to locate process with name: {name}")
-```
+````
 
 #### get_by_name
 
@@ -5662,17 +8024,26 @@ get_by_name(name: str) -> Process[DarwinSymbolT_co]
 
 get process object by name
 
+```
+p.processes.get_by_name("launchd").pid  # 1
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def get_by_name(self, name: str) -> Process[DarwinSymbolT_co]:
-    """get process object by name"""
+    """get process object by name
+
+    ```python
+    p.processes.get_by_name("launchd").pid  # 1
+    ```
+    """
     proc_list = await self.list()
     for p in proc_list:
         if await type(p).name(p) == name:
             return p
     raise ArgumentError(f"failed to locate process with name: {name}")
-```
+````
 
 #### grep
 
@@ -5682,11 +8053,20 @@ grep(name: str) -> list[Process[DarwinSymbolT_co]]
 
 get process list by basename filter
 
+```
+[proc.basename() for proc in p.processes.grep("Finder")]  # ['Finder']
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def grep(self, name: str) -> list[Process[DarwinSymbolT_co]]:
-    """get process list by basename filter"""
+    """get process list by basename filter
+
+    ```python
+    [proc.basename() for proc in p.processes.grep("Finder")]  # ['Finder']
+    ```
+    """
     result = []
     proc_list = await self.list()
     for p in proc_list:
@@ -5694,7 +8074,7 @@ async def grep(self, name: str) -> list[Process[DarwinSymbolT_co]]:
         if basename and name in basename:
             result.append(p)
     return result
-```
+````
 
 #### get_processes_by_listening_port
 
@@ -5704,11 +8084,20 @@ get_processes_by_listening_port(port: int) -> list[Process[DarwinSymbolT_co]]
 
 get a process object listening on the specified port
 
+```
+[proc.basename() for proc in p.processes.get_processes_by_listening_port(5910)]  # ['rpcserver_macosx']
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def get_processes_by_listening_port(self, port: int) -> list[Process[DarwinSymbolT_co]]:
-    """get a process object listening on the specified port"""
+    """get a process object listening on the specified port
+
+    ```python
+    [proc.basename() for proc in p.processes.get_processes_by_listening_port(5910)]  # ['rpcserver_macosx']
+    ```
+    """
     listening_processes = []
     for process in await self.list():
         try:
@@ -5722,7 +8111,7 @@ async def get_processes_by_listening_port(self, port: int) -> list[Process[Darwi
             if (isinstance(fd, (Ipv4SocketFd, Ipv6SocketFd))) and fd.local_port == port and fd.remote_port == 0:
                 listening_processes.append(process)
     return listening_processes
-```
+````
 
 #### lsof
 
@@ -5732,11 +8121,22 @@ lsof() -> dict[int, list[Fd]]
 
 get dictionary of pid to its opened fds
 
+```
+fds = p.processes.lsof()  # {pid: [FileFd(...), Ipv6TcpFd(...), ...], ...}
+fds[p.get_pid()]
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def lsof(self) -> dict[int, list[Fd]]:
-    """get dictionary of pid to its opened fds"""
+    """get dictionary of pid to its opened fds
+
+    ```python
+    fds = p.processes.lsof()  # {pid: [FileFd(...), Ipv6TcpFd(...), ...], ...}
+    fds[p.get_pid()]
+    ```
+    """
     result = {}
     for process in await self.list():
         try:
@@ -5748,7 +8148,7 @@ async def lsof(self) -> dict[int, list[Fd]]:
 
         result[process.pid] = fds
     return result
-```
+````
 
 #### fuser
 
@@ -5758,11 +8158,20 @@ fuser(path: str | PurePath) -> list[Process[DarwinSymbolT_co]]
 
 get a list of all processes have an open hande to the specified path
 
+```
+[proc.pid for proc in p.processes.fuser("/dev/null")]
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def fuser(self, path: str | PurePath) -> list[Process[DarwinSymbolT_co]]:
-    """get a list of all processes have an open hande to the specified path"""
+    """get a list of all processes have an open hande to the specified path
+
+    ```python
+    [proc.pid for proc in p.processes.fuser("/dev/null")]
+    ```
+    """
     result = []
     proc_list = await self.list()
     for process in proc_list:
@@ -5778,7 +8187,7 @@ async def fuser(self, path: str | PurePath) -> list[Process[DarwinSymbolT_co]]:
                 result.append(process)
 
     return result
-```
+````
 
 #### list
 
@@ -5788,11 +8197,22 @@ list() -> list[Process[DarwinSymbolT_co]]
 
 list all currently running processes
 
+```
+processes = p.processes.list()
+[proc.pid for proc in processes]
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def list(self) -> list[Process[DarwinSymbolT_co]]:
-    """list all currently running processes"""
+    """list all currently running processes
+
+    ```python
+    processes = p.processes.list()
+    [proc.pid for proc in processes]
+    ```
+    """
     n = await self._client.symbols.proc_listallpids(0, 0)
     pid_buf_size = 4 * n
     async with self._client.safe_malloc(pid_buf_size) as pid_buf:
@@ -5804,7 +8224,7 @@ async def list(self) -> list[Process[DarwinSymbolT_co]]:
             pid = int(await pid_buf.getindex(i))
             result.append(Process(self._client, pid))
         return result
-```
+````
 
 #### disable_watchdog
 
@@ -5814,17 +8234,26 @@ disable_watchdog() -> None
 
 Continuously kill watchdogd to keep it disabled.
 
+```
+p.processes.disable_watchdog()  # never returns: kills watchdogd once a second until interrupted
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def disable_watchdog(self) -> None:
-    """Continuously kill watchdogd to keep it disabled."""
+    """Continuously kill watchdogd to keep it disabled.
+
+    ```python
+    p.processes.disable_watchdog()  # never returns: kills watchdogd once a second until interrupted
+    ```
+    """
     while True:
         with contextlib.suppress(ArgumentError):
             await (await self.get_by_basename("watchdogd")).kill(SIGKILL)
 
         await asyncio.sleep(1)
-```
+````
 
 #### get_mach_ports
 
@@ -5833,6 +8262,11 @@ get_mach_ports(include_thread_info: bool = False, resolve_kobjects: bool = False
 ```
 
 Enumerate all mach ports (heavily inspired by lsmp).
+
+```
+async for port in p.processes.get_mach_ports():
+    print(port.pid, port.proc_name, hex(port.name), port.rights)
+```
 
 Parameters:
 
@@ -5843,11 +8277,16 @@ Parameters:
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def get_mach_ports(
     self, include_thread_info: bool = False, resolve_kobjects: bool = False
 ) -> AsyncGenerator[MachPortInfo]:
     """Enumerate all mach ports (heavily inspired by lsmp).
+
+    ```python
+    async for port in p.processes.get_mach_ports():
+        print(port.pid, port.proc_name, hex(port.name), port.rights)
+    ```
 
     :param include_thread_info: also collect each task's thread ids (costs extra RPCs per thread).
     :param resolve_kobjects: resolve every port's kernel-object type (IKOT_*, e.g. TASK_CONTROL /
@@ -5858,7 +8297,7 @@ async def get_mach_ports(
     for task in await self._list_task_read_ports(mach_task_self):
         async for port in self._dump_task_ipc_space(mach_task_self, task, include_thread_info, resolve_kobjects):
             yield port
-```
+````
 
 #### get_pid_mach_ports
 
@@ -5870,9 +8309,14 @@ Enumerate the mach ports of a single task, addressed by pid.
 
 Unlike :meth:`get_mach_ports` this reads only the target's own IPC space (no processor-set walk), so it needs privilege only to read that one task. See :meth:`get_mach_ports` for the meaning of `include_thread_info` / `resolve_kobjects`.
 
+```
+async for port in p.processes.get_pid_mach_ports(1, resolve_kobjects=True):
+    print(hex(port.name), port.rights, port.kobject)
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/processes.py`
 
-```
+````
 async def get_pid_mach_ports(
     self, pid: int, include_thread_info: bool = False, resolve_kobjects: bool = False
 ) -> AsyncGenerator[MachPortInfo]:
@@ -5881,6 +8325,11 @@ async def get_pid_mach_ports(
     Unlike :meth:`get_mach_ports` this reads only the target's own IPC space (no processor-set
     walk), so it needs privilege only to read that one task. See :meth:`get_mach_ports` for the
     meaning of ``include_thread_info`` / ``resolve_kobjects``.
+
+    ```python
+    async for port in p.processes.get_pid_mach_ports(1, resolve_kobjects=True):
+        print(hex(port.name), port.rights, port.kobject)
+    ```
     """
     mach_task_self = await self._client.symbols.mach_task_self()
     async with self._client.safe_malloc(8) as p_task:
@@ -5889,7 +8338,7 @@ async def get_pid_mach_ports(
         task = int(await p_task.getindex(0))
     async for port in self._dump_task_ipc_space(mach_task_self, task, include_thread_info, resolve_kobjects):
         yield port
-```
+````
 
 ## HID
 
@@ -5903,7 +8352,7 @@ Control HID devices and simulate events
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
 
-```
+````
 class Hid(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
     """Control HID devices and simulate events"""
 
@@ -5911,55 +8360,156 @@ class Hid(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
         self._client = client
 
     async def send_double_home_button_press(self) -> None:
+        """Press the home button twice.
+
+        ```python
+        p.hid.send_double_home_button_press()
+        ```
+        """
         await self.send_home_button_press()
         await self.send_home_button_press()
 
     async def send_rewind_button_press(self) -> None:
+        """Press the rewind media key.
+
+        ```python
+        p.hid.send_rewind_button_press()
+        ```
+        """
         await self.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_Rewind)
 
     async def send_random_play_button_press(self) -> None:
+        """Press the random play (shuffle) media key.
+
+        ```python
+        p.hid.send_random_play_button_press()
+        ```
+        """
         await self.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_RandomPlay)
 
     async def send_repeat_button_press(self) -> None:
+        """Press the repeat media key.
+
+        ```python
+        p.hid.send_repeat_button_press()
+        ```
+        """
         await self.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_Repeat)
 
     async def send_fast_forward_button_press(self) -> None:
+        """Press the fast forward media key.
+
+        ```python
+        p.hid.send_fast_forward_button_press()
+        ```
+        """
         await self.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_FastForward)
 
     async def send_play_button_press(self) -> None:
+        """Press the play media key.
+
+        ```python
+        p.hid.send_play_button_press()
+        ```
+        """
         await self.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_Play)
 
     async def send_pause_button_press(self) -> None:
+        """Press the pause media key.
+
+        ```python
+        p.hid.send_pause_button_press()
+        ```
+        """
         await self.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_Pause)
 
     async def send_play_pause_button_press(self) -> None:
+        """Press the play/pause media key.
+
+        ```python
+        p.hid.send_play_pause_button_press()
+        ```
+        """
         await self.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_PlayOrPause)
 
     async def send_search_button_press(self) -> None:
+        """Press the search key.
+
+        ```python
+        p.hid.send_search_button_press()
+        ```
+        """
         await self.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_ACSearch)
 
     async def send_mute_button_press(self) -> None:
+        """Press the mute key.
+
+        ```python
+        p.hid.send_mute_button_press()
+        ```
+        """
         await self.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_Mute)
 
     async def send_home_button_press(self) -> None:
+        """Press the home button.
+
+        ```python
+        p.hid.send_home_button_press()
+        ```
+        """
         await self.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_Menu)
 
     async def send_power_button_press(self, interval: int = 0) -> None:
+        """Press the power button, holding it down for `interval` seconds.
+
+        ```python
+        p.hid.send_power_button_press()
+        p.hid.send_power_button_press(interval=2)
+        ```
+        """
         await self.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_Power, interval=interval)
 
     async def send_volume_down_button_press(self, interval: int = 0) -> None:
+        """Press the volume down button, holding it down for `interval` seconds.
+
+        ```python
+        p.hid.send_volume_down_button_press()
+        p.hid.send_volume_down_button_press(interval=2)
+        ```
+        """
         await self.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_VolumeDecrement, interval=interval)
 
     async def send_volume_up_button_press(self, interval: int = 0) -> None:
+        """Press the volume up button, holding it down for `interval` seconds.
+
+        ```python
+        p.hid.send_volume_up_button_press()
+        p.hid.send_volume_up_button_press(interval=2)
+        ```
+        """
         await self.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_VolumeIncrement, interval=interval)
 
     async def send_key_press(self, page: int, key_code: int, interval: float | int = 0) -> None:
+        """Press and release the key `key_code` of the HID usage page `page`, holding it down for `interval` seconds.
+
+        ```python
+        p.hid.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_VolumeIncrement)
+        p.hid.send_key_press(kHIDPage_KeyboardOrKeypad, kHIDUsage_KeyboardA)
+        ```
+        """
         await self.send_keyboard_event(page, key_code, True)
         if interval:
             await asyncio.sleep(interval)
         await self.send_keyboard_event(page, key_code, False)
 
     async def send_keyboard_event(self, page: int, key_code: int, down: bool) -> None:
+        """Send a single key down (`down=True`) or key up event of the key `key_code` of the HID usage page `page`.
+
+        ```python
+        p.hid.send_keyboard_event(kHIDPage_Consumer, kHIDUsage_Csmr_Mute, True)
+        p.hid.send_keyboard_event(kHIDPage_Consumer, kHIDUsage_Csmr_Mute, False)
+        ```
+        """
         event = await self._client.symbols.IOHIDEventCreateKeyboardEvent(
             kCFAllocatorDefault, await self._client.symbols.mach_absolute_time(), page, key_code, down, 0
         )
@@ -5969,24 +8519,62 @@ class Hid(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
         await self.dispatch(event)
 
     async def send_swipe_right(self) -> None:
+        """Swipe from the center of the screen to its right edge.
+
+        ```python
+        p.hid.send_swipe_right()
+        ```
+        """
         await self.send_swipe(0.5, 0.5, 1.0, 0.5)
 
     async def send_swipe_left(self) -> None:
+        """Swipe from the center of the screen to its left edge.
+
+        ```python
+        p.hid.send_swipe_left()
+        ```
+        """
         await self.send_swipe(0.5, 0.5, 0.0, 0.5)
 
     async def send_swipe_up(self) -> None:
+        """Swipe up, from below the bottom edge of the screen to its center.
+
+        ```python
+        p.hid.send_swipe_up()
+        ```
+        """
         await self.send_swipe(0.5, 1.5, 0.5, 0.5)
 
     async def send_swipe_down(self) -> None:
+        """Swipe down, from the center of the screen to below its bottom edge.
+
+        ```python
+        p.hid.send_swipe_down()
+        ```
+        """
         await self.send_swipe(0.5, 0.5, 0.5, 1.5)
 
     async def send_swipe(self, from_x: float, from_y: float, to_x: float, to_y: float) -> None:
+        """Swipe a finger from one point to another. Coordinates are relative to the screen: (0.5, 0.5) is its center.
+
+        ```python
+        p.hid.send_swipe(0.5, 0.5, 1.0, 0.5)  # from the center to the right edge
+        ```
+        """
         await self.send_touch_event(TouchEventType.TOUCH_DOWN, from_x, from_y)
         await asyncio.sleep(TOUCH_EVENT_SLEEP)
         await self.send_touch_event(TouchEventType.TOUCH_MOVE, to_x, to_y)
         await self.send_touch_event(TouchEventType.TOUCH_UP, to_x, to_y)
 
     async def send_touch_event(self, event_type: TouchEventType, x: float, y: float, pressure: float = 0.4) -> None:
+        """Send a single touch event (finger down, move or up) at a point. Coordinates are relative to the screen:
+        (0.5, 0.5) is its center.
+
+        ```python
+        p.hid.send_touch_event(TouchEventType.TOUCH_DOWN, 0.5, 0.5)
+        p.hid.send_touch_event(TouchEventType.TOUCH_UP, 0.5, 0.5)
+        ```
+        """
         params = EVENT_TYPE_PARAMS[event_type]
 
         timestamp = await self._client.symbols.mach_absolute_time()
@@ -6035,6 +8623,14 @@ class Hid(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
         options: int,
         timestamp=None,
     ):
+        """Create a digitizer (touch screen) IOHIDEvent without sending it; see dispatch(). The arguments are those of
+        `IOHIDEventCreateDigitizerEvent`.
+
+        ```python
+        hand = IOHIDDigitizerTransducerType.kIOHIDDigitizerTransducerTypeHand
+        event = p.hid.create_digitizer_event(hand, 0, 0, 0, 0, 0.5, 0.5, 0.0, 0.0, 0.0, True, True, 0)
+        ```
+        """
         if timestamp is None:
             timestamp = await self._client.symbols.mach_absolute_time()
 
@@ -6083,6 +8679,16 @@ class Hid(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
         options: int,
         timestamp=None,
     ) -> DarwinSymbolT_co:
+        """Create a finger IOHIDEvent, to be appended to a digitizer event. The arguments are those of
+        `IOHIDEventCreateDigitizerFingerEvent`.
+
+        ```python
+        hand = IOHIDDigitizerTransducerType.kIOHIDDigitizerTransducerTypeHand
+        event = p.hid.create_digitizer_event(hand, 0, 0, 0, 0, 0.5, 0.5, 0.0, 0.0, 0.0, True, True, 0)
+        finger = p.hid.create_digitizer_finger_event(2, 2, 0, 1, 0.5, 0.5, 0.0, 0.4, 0.0, True, True, 0)
+        p.symbols.IOHIDEventAppendEvent(event, finger)
+        ```
+        """
         if timestamp is None:
             timestamp = await self._client.symbols.mach_absolute_time()
 
@@ -6113,6 +8719,13 @@ class Hid(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
 
     @asynccontextmanager
     async def create_hid_client(self) -> AsyncGenerator[DarwinSymbolT_co]:
+        """Create an IOHIDEventSystemClient, released when the block exits.
+
+        ```python
+        async with p.hid.create_hid_client() as hid_client:
+            await p.symbols.IOHIDEventSystemClientDispatchEvent(hid_client, event)
+        ```
+        """
         client = await self._client.symbols.IOHIDEventSystemClientCreate(0)
 
         if not client:
@@ -6124,9 +8737,841 @@ class Hid(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
             await self._client.symbols.CFRelease(client)
 
     async def dispatch(self, event):
+        """Send an IOHIDEvent to the system, as if a HID device produced it.
+
+        ```python
+        now = p.symbols.mach_absolute_time()
+        event = p.symbols.IOHIDEventCreateKeyboardEvent(
+            kCFAllocatorDefault, now, kHIDPage_Consumer, kHIDUsage_Csmr_Mute, True, 0
+        )
+        p.hid.dispatch(event)
+        ```
+        """
         async with self.create_hid_client() as hid_client:
             await self._client.symbols.IOHIDEventSystemClientDispatchEvent(hid_client, event)
+````
+
+#### send_double_home_button_press
+
 ```
+send_double_home_button_press() -> None
+```
+
+Press the home button twice.
+
+```
+p.hid.send_double_home_button_press()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
+
+````
+async def send_double_home_button_press(self) -> None:
+    """Press the home button twice.
+
+    ```python
+    p.hid.send_double_home_button_press()
+    ```
+    """
+    await self.send_home_button_press()
+    await self.send_home_button_press()
+````
+
+#### send_rewind_button_press
+
+```
+send_rewind_button_press() -> None
+```
+
+Press the rewind media key.
+
+```
+p.hid.send_rewind_button_press()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
+
+````
+async def send_rewind_button_press(self) -> None:
+    """Press the rewind media key.
+
+    ```python
+    p.hid.send_rewind_button_press()
+    ```
+    """
+    await self.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_Rewind)
+````
+
+#### send_random_play_button_press
+
+```
+send_random_play_button_press() -> None
+```
+
+Press the random play (shuffle) media key.
+
+```
+p.hid.send_random_play_button_press()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
+
+````
+async def send_random_play_button_press(self) -> None:
+    """Press the random play (shuffle) media key.
+
+    ```python
+    p.hid.send_random_play_button_press()
+    ```
+    """
+    await self.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_RandomPlay)
+````
+
+#### send_repeat_button_press
+
+```
+send_repeat_button_press() -> None
+```
+
+Press the repeat media key.
+
+```
+p.hid.send_repeat_button_press()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
+
+````
+async def send_repeat_button_press(self) -> None:
+    """Press the repeat media key.
+
+    ```python
+    p.hid.send_repeat_button_press()
+    ```
+    """
+    await self.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_Repeat)
+````
+
+#### send_fast_forward_button_press
+
+```
+send_fast_forward_button_press() -> None
+```
+
+Press the fast forward media key.
+
+```
+p.hid.send_fast_forward_button_press()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
+
+````
+async def send_fast_forward_button_press(self) -> None:
+    """Press the fast forward media key.
+
+    ```python
+    p.hid.send_fast_forward_button_press()
+    ```
+    """
+    await self.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_FastForward)
+````
+
+#### send_play_button_press
+
+```
+send_play_button_press() -> None
+```
+
+Press the play media key.
+
+```
+p.hid.send_play_button_press()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
+
+````
+async def send_play_button_press(self) -> None:
+    """Press the play media key.
+
+    ```python
+    p.hid.send_play_button_press()
+    ```
+    """
+    await self.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_Play)
+````
+
+#### send_pause_button_press
+
+```
+send_pause_button_press() -> None
+```
+
+Press the pause media key.
+
+```
+p.hid.send_pause_button_press()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
+
+````
+async def send_pause_button_press(self) -> None:
+    """Press the pause media key.
+
+    ```python
+    p.hid.send_pause_button_press()
+    ```
+    """
+    await self.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_Pause)
+````
+
+#### send_play_pause_button_press
+
+```
+send_play_pause_button_press() -> None
+```
+
+Press the play/pause media key.
+
+```
+p.hid.send_play_pause_button_press()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
+
+````
+async def send_play_pause_button_press(self) -> None:
+    """Press the play/pause media key.
+
+    ```python
+    p.hid.send_play_pause_button_press()
+    ```
+    """
+    await self.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_PlayOrPause)
+````
+
+#### send_search_button_press
+
+```
+send_search_button_press() -> None
+```
+
+Press the search key.
+
+```
+p.hid.send_search_button_press()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
+
+````
+async def send_search_button_press(self) -> None:
+    """Press the search key.
+
+    ```python
+    p.hid.send_search_button_press()
+    ```
+    """
+    await self.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_ACSearch)
+````
+
+#### send_mute_button_press
+
+```
+send_mute_button_press() -> None
+```
+
+Press the mute key.
+
+```
+p.hid.send_mute_button_press()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
+
+````
+async def send_mute_button_press(self) -> None:
+    """Press the mute key.
+
+    ```python
+    p.hid.send_mute_button_press()
+    ```
+    """
+    await self.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_Mute)
+````
+
+#### send_home_button_press
+
+```
+send_home_button_press() -> None
+```
+
+Press the home button.
+
+```
+p.hid.send_home_button_press()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
+
+````
+async def send_home_button_press(self) -> None:
+    """Press the home button.
+
+    ```python
+    p.hid.send_home_button_press()
+    ```
+    """
+    await self.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_Menu)
+````
+
+#### send_power_button_press
+
+```
+send_power_button_press(interval: int = 0) -> None
+```
+
+Press the power button, holding it down for `interval` seconds.
+
+```
+p.hid.send_power_button_press()
+p.hid.send_power_button_press(interval=2)
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
+
+````
+async def send_power_button_press(self, interval: int = 0) -> None:
+    """Press the power button, holding it down for `interval` seconds.
+
+    ```python
+    p.hid.send_power_button_press()
+    p.hid.send_power_button_press(interval=2)
+    ```
+    """
+    await self.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_Power, interval=interval)
+````
+
+#### send_volume_down_button_press
+
+```
+send_volume_down_button_press(interval: int = 0) -> None
+```
+
+Press the volume down button, holding it down for `interval` seconds.
+
+```
+p.hid.send_volume_down_button_press()
+p.hid.send_volume_down_button_press(interval=2)
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
+
+````
+async def send_volume_down_button_press(self, interval: int = 0) -> None:
+    """Press the volume down button, holding it down for `interval` seconds.
+
+    ```python
+    p.hid.send_volume_down_button_press()
+    p.hid.send_volume_down_button_press(interval=2)
+    ```
+    """
+    await self.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_VolumeDecrement, interval=interval)
+````
+
+#### send_volume_up_button_press
+
+```
+send_volume_up_button_press(interval: int = 0) -> None
+```
+
+Press the volume up button, holding it down for `interval` seconds.
+
+```
+p.hid.send_volume_up_button_press()
+p.hid.send_volume_up_button_press(interval=2)
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
+
+````
+async def send_volume_up_button_press(self, interval: int = 0) -> None:
+    """Press the volume up button, holding it down for `interval` seconds.
+
+    ```python
+    p.hid.send_volume_up_button_press()
+    p.hid.send_volume_up_button_press(interval=2)
+    ```
+    """
+    await self.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_VolumeIncrement, interval=interval)
+````
+
+#### send_key_press
+
+```
+send_key_press(page: int, key_code: int, interval: float | int = 0) -> None
+```
+
+Press and release the key `key_code` of the HID usage page `page`, holding it down for `interval` seconds.
+
+```
+p.hid.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_VolumeIncrement)
+p.hid.send_key_press(kHIDPage_KeyboardOrKeypad, kHIDUsage_KeyboardA)
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
+
+````
+async def send_key_press(self, page: int, key_code: int, interval: float | int = 0) -> None:
+    """Press and release the key `key_code` of the HID usage page `page`, holding it down for `interval` seconds.
+
+    ```python
+    p.hid.send_key_press(kHIDPage_Consumer, kHIDUsage_Csmr_VolumeIncrement)
+    p.hid.send_key_press(kHIDPage_KeyboardOrKeypad, kHIDUsage_KeyboardA)
+    ```
+    """
+    await self.send_keyboard_event(page, key_code, True)
+    if interval:
+        await asyncio.sleep(interval)
+    await self.send_keyboard_event(page, key_code, False)
+````
+
+#### send_keyboard_event
+
+```
+send_keyboard_event(page: int, key_code: int, down: bool) -> None
+```
+
+Send a single key down (`down=True`) or key up event of the key `key_code` of the HID usage page `page`.
+
+```
+p.hid.send_keyboard_event(kHIDPage_Consumer, kHIDUsage_Csmr_Mute, True)
+p.hid.send_keyboard_event(kHIDPage_Consumer, kHIDUsage_Csmr_Mute, False)
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
+
+````
+async def send_keyboard_event(self, page: int, key_code: int, down: bool) -> None:
+    """Send a single key down (`down=True`) or key up event of the key `key_code` of the HID usage page `page`.
+
+    ```python
+    p.hid.send_keyboard_event(kHIDPage_Consumer, kHIDUsage_Csmr_Mute, True)
+    p.hid.send_keyboard_event(kHIDPage_Consumer, kHIDUsage_Csmr_Mute, False)
+    ```
+    """
+    event = await self._client.symbols.IOHIDEventCreateKeyboardEvent(
+        kCFAllocatorDefault, await self._client.symbols.mach_absolute_time(), page, key_code, down, 0
+    )
+    if not event:
+        raise BadReturnValueError("IOHIDEventCreateKeyboardEvent() failed")
+
+    await self.dispatch(event)
+````
+
+#### send_swipe_right
+
+```
+send_swipe_right() -> None
+```
+
+Swipe from the center of the screen to its right edge.
+
+```
+p.hid.send_swipe_right()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
+
+````
+async def send_swipe_right(self) -> None:
+    """Swipe from the center of the screen to its right edge.
+
+    ```python
+    p.hid.send_swipe_right()
+    ```
+    """
+    await self.send_swipe(0.5, 0.5, 1.0, 0.5)
+````
+
+#### send_swipe_left
+
+```
+send_swipe_left() -> None
+```
+
+Swipe from the center of the screen to its left edge.
+
+```
+p.hid.send_swipe_left()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
+
+````
+async def send_swipe_left(self) -> None:
+    """Swipe from the center of the screen to its left edge.
+
+    ```python
+    p.hid.send_swipe_left()
+    ```
+    """
+    await self.send_swipe(0.5, 0.5, 0.0, 0.5)
+````
+
+#### send_swipe_up
+
+```
+send_swipe_up() -> None
+```
+
+Swipe up, from below the bottom edge of the screen to its center.
+
+```
+p.hid.send_swipe_up()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
+
+````
+async def send_swipe_up(self) -> None:
+    """Swipe up, from below the bottom edge of the screen to its center.
+
+    ```python
+    p.hid.send_swipe_up()
+    ```
+    """
+    await self.send_swipe(0.5, 1.5, 0.5, 0.5)
+````
+
+#### send_swipe_down
+
+```
+send_swipe_down() -> None
+```
+
+Swipe down, from the center of the screen to below its bottom edge.
+
+```
+p.hid.send_swipe_down()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
+
+````
+async def send_swipe_down(self) -> None:
+    """Swipe down, from the center of the screen to below its bottom edge.
+
+    ```python
+    p.hid.send_swipe_down()
+    ```
+    """
+    await self.send_swipe(0.5, 0.5, 0.5, 1.5)
+````
+
+#### send_swipe
+
+```
+send_swipe(from_x: float, from_y: float, to_x: float, to_y: float) -> None
+```
+
+Swipe a finger from one point to another. Coordinates are relative to the screen: (0.5, 0.5) is its center.
+
+```
+p.hid.send_swipe(0.5, 0.5, 1.0, 0.5)  # from the center to the right edge
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
+
+````
+async def send_swipe(self, from_x: float, from_y: float, to_x: float, to_y: float) -> None:
+    """Swipe a finger from one point to another. Coordinates are relative to the screen: (0.5, 0.5) is its center.
+
+    ```python
+    p.hid.send_swipe(0.5, 0.5, 1.0, 0.5)  # from the center to the right edge
+    ```
+    """
+    await self.send_touch_event(TouchEventType.TOUCH_DOWN, from_x, from_y)
+    await asyncio.sleep(TOUCH_EVENT_SLEEP)
+    await self.send_touch_event(TouchEventType.TOUCH_MOVE, to_x, to_y)
+    await self.send_touch_event(TouchEventType.TOUCH_UP, to_x, to_y)
+````
+
+#### send_touch_event
+
+```
+send_touch_event(event_type: TouchEventType, x: float, y: float, pressure: float = 0.4) -> None
+```
+
+Send a single touch event (finger down, move or up) at a point. Coordinates are relative to the screen: (0.5, 0.5) is its center.
+
+```
+p.hid.send_touch_event(TouchEventType.TOUCH_DOWN, 0.5, 0.5)
+p.hid.send_touch_event(TouchEventType.TOUCH_UP, 0.5, 0.5)
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
+
+````
+async def send_touch_event(self, event_type: TouchEventType, x: float, y: float, pressure: float = 0.4) -> None:
+    """Send a single touch event (finger down, move or up) at a point. Coordinates are relative to the screen:
+    (0.5, 0.5) is its center.
+
+    ```python
+    p.hid.send_touch_event(TouchEventType.TOUCH_DOWN, 0.5, 0.5)
+    p.hid.send_touch_event(TouchEventType.TOUCH_UP, 0.5, 0.5)
+    ```
+    """
+    params = EVENT_TYPE_PARAMS[event_type]
+
+    timestamp = await self._client.symbols.mach_absolute_time()
+
+    event_flags = params["event_flags"]
+    touch = params["touch"]
+    button_mask = params["button_mask"]
+
+    parent = await self.create_digitizer_event(
+        IOHIDDigitizerTransducerType.kIOHIDDigitizerTransducerTypeHand,
+        0,
+        0,
+        event_flags,
+        0,
+        x,
+        y,
+        0.0,
+        0.0,
+        0.0,
+        touch,
+        touch,
+        0,
+        timestamp=timestamp,
+    )
+
+    child = await self.create_digitizer_finger_event(
+        2, 2, event_flags, button_mask, x, y, 0.0, pressure, 0.0, touch, touch, 0, timestamp=timestamp
+    )
+    await self._client.symbols.IOHIDEventAppendEvent(parent, child)
+    await self.dispatch(parent)
+````
+
+#### create_digitizer_event
+
+```
+create_digitizer_event(type_: IOHIDDigitizerTransducerType | int, index: int, identity: int, event_mask: int, button_mask: int, x: float, y: float, z: float, tip_pressure: float, barrel_pressure: float, range_: bool, touch: bool, options: int, timestamp=None)
+```
+
+Create a digitizer (touch screen) IOHIDEvent without sending it; see dispatch(). The arguments are those of `IOHIDEventCreateDigitizerEvent`.
+
+```
+hand = IOHIDDigitizerTransducerType.kIOHIDDigitizerTransducerTypeHand
+event = p.hid.create_digitizer_event(hand, 0, 0, 0, 0, 0.5, 0.5, 0.0, 0.0, 0.0, True, True, 0)
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
+
+````
+async def create_digitizer_event(
+    self,
+    type_: IOHIDDigitizerTransducerType | int,
+    index: int,
+    identity: int,
+    event_mask: int,
+    button_mask: int,
+    x: float,
+    y: float,
+    z: float,
+    tip_pressure: float,
+    barrel_pressure: float,
+    range_: bool,
+    touch: bool,
+    options: int,
+    timestamp=None,
+):
+    """Create a digitizer (touch screen) IOHIDEvent without sending it; see dispatch(). The arguments are those of
+    `IOHIDEventCreateDigitizerEvent`.
+
+    ```python
+    hand = IOHIDDigitizerTransducerType.kIOHIDDigitizerTransducerTypeHand
+    event = p.hid.create_digitizer_event(hand, 0, 0, 0, 0, 0.5, 0.5, 0.0, 0.0, 0.0, True, True, 0)
+    ```
+    """
+    if timestamp is None:
+        timestamp = await self._client.symbols.mach_absolute_time()
+
+    event = await self._client.symbols.IOHIDEventCreateDigitizerEvent(
+        kCFAllocatorDefault,
+        timestamp,
+        type_,
+        index,
+        identity,
+        event_mask,
+        button_mask,
+        x,
+        y,
+        z,
+        tip_pressure,
+        barrel_pressure,
+        range_,
+        touch,
+        options,
+    )
+
+    if not event:
+        raise BadReturnValueError("IOHIDEventCreateDigitizerEvent() failed")
+
+    await self._client.symbols.IOHIDEventSetIntegerValue(event, IOHIDEventField.kIOHIDEventFieldIsBuiltIn, 0)
+    await self._client.symbols.IOHIDEventSetIntegerValue(
+        event, IOHIDEventFieldDigitizer.kIOHIDEventFieldDigitizerIsDisplayIntegrated, 1
+    )
+    await self._client.symbols.IOHIDEventSetSenderID(event, 0x8000000817319375)
+
+    return event
+````
+
+#### create_digitizer_finger_event
+
+```
+create_digitizer_finger_event(index: int, identity: int, event_mask: int, button_mask: int, x: float, y: float, z: float, tip_pressure: float, twist: float, range_: bool, touch: bool, options: int, timestamp=None) -> DarwinSymbolT_co
+```
+
+Create a finger IOHIDEvent, to be appended to a digitizer event. The arguments are those of `IOHIDEventCreateDigitizerFingerEvent`.
+
+```
+hand = IOHIDDigitizerTransducerType.kIOHIDDigitizerTransducerTypeHand
+event = p.hid.create_digitizer_event(hand, 0, 0, 0, 0, 0.5, 0.5, 0.0, 0.0, 0.0, True, True, 0)
+finger = p.hid.create_digitizer_finger_event(2, 2, 0, 1, 0.5, 0.5, 0.0, 0.4, 0.0, True, True, 0)
+p.symbols.IOHIDEventAppendEvent(event, finger)
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
+
+````
+async def create_digitizer_finger_event(
+    self,
+    index: int,
+    identity: int,
+    event_mask: int,
+    button_mask: int,
+    x: float,
+    y: float,
+    z: float,
+    tip_pressure: float,
+    twist: float,
+    range_: bool,
+    touch: bool,
+    options: int,
+    timestamp=None,
+) -> DarwinSymbolT_co:
+    """Create a finger IOHIDEvent, to be appended to a digitizer event. The arguments are those of
+    `IOHIDEventCreateDigitizerFingerEvent`.
+
+    ```python
+    hand = IOHIDDigitizerTransducerType.kIOHIDDigitizerTransducerTypeHand
+    event = p.hid.create_digitizer_event(hand, 0, 0, 0, 0, 0.5, 0.5, 0.0, 0.0, 0.0, True, True, 0)
+    finger = p.hid.create_digitizer_finger_event(2, 2, 0, 1, 0.5, 0.5, 0.0, 0.4, 0.0, True, True, 0)
+    p.symbols.IOHIDEventAppendEvent(event, finger)
+    ```
+    """
+    if timestamp is None:
+        timestamp = await self._client.symbols.mach_absolute_time()
+
+    event = await self._client.symbols.IOHIDEventCreateDigitizerFingerEvent(
+        kCFAllocatorDefault,
+        timestamp,
+        index,
+        identity,
+        event_mask,
+        button_mask,
+        x,
+        y,
+        z,
+        tip_pressure,
+        twist,
+        range_,
+        touch,
+        options,
+    )
+
+    if not event:
+        raise BadReturnValueError("IOHIDEventCreateDigitizerFingerEvent() failed")
+
+    await self._client.symbols.IOHIDEventSetFloatValue(
+        event, IOHIDEventFieldDigitizer.kIOHIDEventFieldDigitizerMajorRadius, 0.5
+    )
+    return event
+````
+
+#### create_hid_client
+
+```
+create_hid_client() -> AsyncGenerator[DarwinSymbolT_co]
+```
+
+Create an IOHIDEventSystemClient, released when the block exits.
+
+```
+async with p.hid.create_hid_client() as hid_client:
+    await p.symbols.IOHIDEventSystemClientDispatchEvent(hid_client, event)
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
+
+````
+@asynccontextmanager
+async def create_hid_client(self) -> AsyncGenerator[DarwinSymbolT_co]:
+    """Create an IOHIDEventSystemClient, released when the block exits.
+
+    ```python
+    async with p.hid.create_hid_client() as hid_client:
+        await p.symbols.IOHIDEventSystemClientDispatchEvent(hid_client, event)
+    ```
+    """
+    client = await self._client.symbols.IOHIDEventSystemClientCreate(0)
+
+    if not client:
+        raise BadReturnValueError("IOHIDEventSystemClientCreate() failed")
+
+    try:
+        yield client
+    finally:
+        await self._client.symbols.CFRelease(client)
+````
+
+#### dispatch
+
+```
+dispatch(event)
+```
+
+Send an IOHIDEvent to the system, as if a HID device produced it.
+
+```
+now = p.symbols.mach_absolute_time()
+event = p.symbols.IOHIDEventCreateKeyboardEvent(
+    kCFAllocatorDefault, now, kHIDPage_Consumer, kHIDUsage_Csmr_Mute, True, 0
+)
+p.hid.dispatch(event)
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/hid.py`
+
+````
+async def dispatch(self, event):
+    """Send an IOHIDEvent to the system, as if a HID device produced it.
+
+    ```python
+    now = p.symbols.mach_absolute_time()
+    event = p.symbols.IOHIDEventCreateKeyboardEvent(
+        kCFAllocatorDefault, now, kHIDPage_Consumer, kHIDUsage_Csmr_Mute, True, 0
+    )
+    p.hid.dispatch(event)
+    ```
+    """
+    async with self.create_hid_client() as hid_client:
+        await self._client.symbols.IOHIDEventSystemClientDispatchEvent(hid_client, event)
+````
 
 ## Location
 
@@ -6140,7 +9585,7 @@ Wrapper to CLLocationManager https://developer.apple.com/documentation/corelocat
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/location.py`
 
-```
+````
 class Location(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
     """
     Wrapper to CLLocationManager
@@ -6160,30 +9605,61 @@ class Location(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymb
         return await (await self._get_CLLocationManager()).objc_call("sharedManager")
 
     async def get_location_services_enabled(self) -> bool:
-        """opt-in status for location services"""
+        """opt-in status for location services
+
+        ```python
+        p.location.get_location_services_enabled()
+        ```
+        """
         return bool(await (await self._get_location_manager()).objc_call("locationServicesEnabled"))
 
     async def set_location_services_enabled(self, value: bool) -> None:
-        """opt-in status for location services"""
+        """opt-in status for location services
+
+        ```python
+        p.location.set_location_services_enabled(True)
+        ```
+        """
         await (await self._get_CLLocationManager()).objc_call("setLocationServicesEnabled:", value)
 
     async def authorization_status(self) -> CLAuthorizationStatus:
-        """authorization status for current server process of accessing location services"""
-        return CLAuthorizationStatus((await self._get_location_manager()).objc_call("authorizationStatus"))
+        """authorization status for current server process of accessing location services
+
+        ```python
+        p.location.authorization_status()  # a CLAuthorizationStatus
+        ```
+        """
+        return CLAuthorizationStatus(await (await self._get_location_manager()).objc_call("authorizationStatus"))
 
     async def last_sample(self) -> dict | None:
-        """last taken location sample (or None if there isn't any)"""
+        """last taken location sample (or None if there isn't any)
+
+        ```python
+        p.location.last_sample()  # None when no location was sampled yet
+        ```
+        """
         location = await (await self._get_location_manager()).objc_call("location")
         if not location:
             return None
         return await (await location.objc_call("jsonObject")).py(dict)
 
     async def request_always_authorization(self) -> None:
-        """Request authorization to always query location data"""
+        """Request authorization to always query location data
+
+        ```python
+        p.location.request_always_authorization()
+        ```
+        """
         await (await self._get_location_manager()).objc_call("requestAlwaysAuthorization")
 
     async def start_updating_location(self) -> None:
-        """request location updates from CLLocationManager"""
+        """request location updates from CLLocationManager
+
+        ```python
+        p.location.start_updating_location()
+        p.location.last_sample()
+        ```
+        """
         if (
             await type(self).authorization_status(self)
         ).value < CLAuthorizationStatus.kCLAuthorizationStatusAuthorizedAlways.value:
@@ -6191,17 +9667,28 @@ class Location(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymb
         await (await self._get_location_manager()).objc_call("startUpdatingLocation")
 
     async def stop_updating_location(self) -> None:
-        """stop requesting location updates from CLLocationManager"""
+        """stop requesting location updates from CLLocationManager
+
+        ```python
+        p.location.stop_updating_location()
+        ```
+        """
         await (await self._get_location_manager()).objc_call("stopUpdatingLocation")
 
     async def request_oneshot_location(self) -> None:
-        """requests the one-time delivery of the user's current location"""
+        """requests the one-time delivery of the user's current location
+
+        ```python
+        p.location.request_oneshot_location()
+        p.location.last_sample()
+        ```
+        """
         if (
             await type(self).authorization_status(self)
         ).value < CLAuthorizationStatus.kCLAuthorizationStatusAuthorizedAlways.value:
             raise RpcPermissionError()
         await (await self._get_location_manager()).objc_call("requestLocation")
-```
+````
 
 #### get_location_services_enabled
 
@@ -6211,13 +9698,22 @@ get_location_services_enabled() -> bool
 
 opt-in status for location services
 
+```
+p.location.get_location_services_enabled()
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/location.py`
 
-```
+````
 async def get_location_services_enabled(self) -> bool:
-    """opt-in status for location services"""
+    """opt-in status for location services
+
+    ```python
+    p.location.get_location_services_enabled()
+    ```
+    """
     return bool(await (await self._get_location_manager()).objc_call("locationServicesEnabled"))
-```
+````
 
 #### set_location_services_enabled
 
@@ -6227,13 +9723,22 @@ set_location_services_enabled(value: bool) -> None
 
 opt-in status for location services
 
+```
+p.location.set_location_services_enabled(True)
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/location.py`
 
-```
+````
 async def set_location_services_enabled(self, value: bool) -> None:
-    """opt-in status for location services"""
+    """opt-in status for location services
+
+    ```python
+    p.location.set_location_services_enabled(True)
+    ```
+    """
     await (await self._get_CLLocationManager()).objc_call("setLocationServicesEnabled:", value)
-```
+````
 
 #### authorization_status
 
@@ -6243,13 +9748,22 @@ authorization_status() -> CLAuthorizationStatus
 
 authorization status for current server process of accessing location services
 
+```
+p.location.authorization_status()  # a CLAuthorizationStatus
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/location.py`
 
-```
+````
 async def authorization_status(self) -> CLAuthorizationStatus:
-    """authorization status for current server process of accessing location services"""
-    return CLAuthorizationStatus((await self._get_location_manager()).objc_call("authorizationStatus"))
-```
+    """authorization status for current server process of accessing location services
+
+    ```python
+    p.location.authorization_status()  # a CLAuthorizationStatus
+    ```
+    """
+    return CLAuthorizationStatus(await (await self._get_location_manager()).objc_call("authorizationStatus"))
+````
 
 #### last_sample
 
@@ -6259,16 +9773,25 @@ last_sample() -> dict | None
 
 last taken location sample (or None if there isn't any)
 
+```
+p.location.last_sample()  # None when no location was sampled yet
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/location.py`
 
-```
+````
 async def last_sample(self) -> dict | None:
-    """last taken location sample (or None if there isn't any)"""
+    """last taken location sample (or None if there isn't any)
+
+    ```python
+    p.location.last_sample()  # None when no location was sampled yet
+    ```
+    """
     location = await (await self._get_location_manager()).objc_call("location")
     if not location:
         return None
     return await (await location.objc_call("jsonObject")).py(dict)
-```
+````
 
 #### request_always_authorization
 
@@ -6278,13 +9801,22 @@ request_always_authorization() -> None
 
 Request authorization to always query location data
 
+```
+p.location.request_always_authorization()
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/location.py`
 
-```
+````
 async def request_always_authorization(self) -> None:
-    """Request authorization to always query location data"""
+    """Request authorization to always query location data
+
+    ```python
+    p.location.request_always_authorization()
+    ```
+    """
     await (await self._get_location_manager()).objc_call("requestAlwaysAuthorization")
-```
+````
 
 #### start_updating_location
 
@@ -6294,17 +9826,28 @@ start_updating_location() -> None
 
 request location updates from CLLocationManager
 
+```
+p.location.start_updating_location()
+p.location.last_sample()
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/location.py`
 
-```
+````
 async def start_updating_location(self) -> None:
-    """request location updates from CLLocationManager"""
+    """request location updates from CLLocationManager
+
+    ```python
+    p.location.start_updating_location()
+    p.location.last_sample()
+    ```
+    """
     if (
         await type(self).authorization_status(self)
     ).value < CLAuthorizationStatus.kCLAuthorizationStatusAuthorizedAlways.value:
         raise RpcPermissionError()
     await (await self._get_location_manager()).objc_call("startUpdatingLocation")
-```
+````
 
 #### stop_updating_location
 
@@ -6314,13 +9857,22 @@ stop_updating_location() -> None
 
 stop requesting location updates from CLLocationManager
 
+```
+p.location.stop_updating_location()
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/location.py`
 
-```
+````
 async def stop_updating_location(self) -> None:
-    """stop requesting location updates from CLLocationManager"""
+    """stop requesting location updates from CLLocationManager
+
+    ```python
+    p.location.stop_updating_location()
+    ```
+    """
     await (await self._get_location_manager()).objc_call("stopUpdatingLocation")
-```
+````
 
 #### request_oneshot_location
 
@@ -6330,17 +9882,28 @@ request_oneshot_location() -> None
 
 requests the one-time delivery of the user's current location
 
+```
+p.location.request_oneshot_location()
+p.location.last_sample()
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/location.py`
 
-```
+````
 async def request_oneshot_location(self) -> None:
-    """requests the one-time delivery of the user's current location"""
+    """requests the one-time delivery of the user's current location
+
+    ```python
+    p.location.request_oneshot_location()
+    p.location.last_sample()
+    ```
+    """
     if (
         await type(self).authorization_status(self)
     ).value < CLAuthorizationStatus.kCLAuthorizationStatusAuthorizedAlways.value:
         raise RpcPermissionError()
     await (await self._get_location_manager()).objc_call("requestLocation")
-```
+````
 
 ## Media
 
@@ -6398,7 +9961,7 @@ Wrapper for AVAudioRecorder https://developer.apple.com/documentation/avfaudio/a
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
 
-```
+````
 class Recorder(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
     """
     Wrapper for AVAudioRecorder
@@ -6417,6 +9980,14 @@ class Recorder(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbol
         await self._recorder.objc_call("release")
 
     async def record(self) -> None:
+        """Start recording, after activating the audio session with the PlayAndRecord category.
+
+        ```python
+        recorder = p.media.get_recorder("/tmp/recording.caf")
+        recorder.record()
+        recorder.stop()
+        ```
+        """
         await self._session.set_category(AVAudioSessionCategory.PlayAndRecord)
         await self._session.set_active(True)
         await self._recorder.objc_call("record")
@@ -6424,20 +9995,204 @@ class Recorder(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbol
             raise RpcFailedToRecordError()
 
     async def pause(self) -> None:
+        """Pause the recording and deactivate the audio session. Call record() to resume.
+
+        ```python
+        recorder = p.media.get_recorder("/tmp/recording.caf")
+        recorder.record()
+        recorder.pause()
+        ```
+        """
         await self._recorder.objc_call("pause")
         await self._session.set_active(False)
 
     async def stop(self) -> None:
+        """Stop recording, close the file and deactivate the audio session.
+
+        ```python
+        recorder = p.media.get_recorder("/tmp/recording.caf")
+        recorder.record()
+        recorder.stop()
+        ```
+        """
         await self._recorder.objc_call("stop")
         await self._session.set_active(False)
 
     async def delete_recording(self) -> None:
+        """Delete the recorded file. The recorder must be stopped.
+
+        ```python
+        recorder = p.media.get_recorder("/tmp/recording.caf")
+        recorder.record()
+        recorder.stop()
+        recorder.delete_recording()
+        ```
+        """
         if not await self._recorder.objc_call("deleteRecording"):
             raise BadReturnValueError("deleteRecording failed")
 
     async def recording(self) -> bool:
+        """Return whether the recorder is recording right now.
+
+        ```python
+        recorder = p.media.get_recorder("/tmp/recording.caf")
+        recorder.recording()
+        ```
+        """
         return bool(await self._recorder.objc_call("isRecording"))
+````
+
+#### record
+
 ```
+record() -> None
+```
+
+Start recording, after activating the audio session with the PlayAndRecord category.
+
+```
+recorder = p.media.get_recorder("/tmp/recording.caf")
+recorder.record()
+recorder.stop()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
+
+````
+async def record(self) -> None:
+    """Start recording, after activating the audio session with the PlayAndRecord category.
+
+    ```python
+    recorder = p.media.get_recorder("/tmp/recording.caf")
+    recorder.record()
+    recorder.stop()
+    ```
+    """
+    await self._session.set_category(AVAudioSessionCategory.PlayAndRecord)
+    await self._session.set_active(True)
+    await self._recorder.objc_call("record")
+    if not await type(self).recording(self):
+        raise RpcFailedToRecordError()
+````
+
+#### pause
+
+```
+pause() -> None
+```
+
+Pause the recording and deactivate the audio session. Call record() to resume.
+
+```
+recorder = p.media.get_recorder("/tmp/recording.caf")
+recorder.record()
+recorder.pause()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
+
+````
+async def pause(self) -> None:
+    """Pause the recording and deactivate the audio session. Call record() to resume.
+
+    ```python
+    recorder = p.media.get_recorder("/tmp/recording.caf")
+    recorder.record()
+    recorder.pause()
+    ```
+    """
+    await self._recorder.objc_call("pause")
+    await self._session.set_active(False)
+````
+
+#### stop
+
+```
+stop() -> None
+```
+
+Stop recording, close the file and deactivate the audio session.
+
+```
+recorder = p.media.get_recorder("/tmp/recording.caf")
+recorder.record()
+recorder.stop()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
+
+````
+async def stop(self) -> None:
+    """Stop recording, close the file and deactivate the audio session.
+
+    ```python
+    recorder = p.media.get_recorder("/tmp/recording.caf")
+    recorder.record()
+    recorder.stop()
+    ```
+    """
+    await self._recorder.objc_call("stop")
+    await self._session.set_active(False)
+````
+
+#### delete_recording
+
+```
+delete_recording() -> None
+```
+
+Delete the recorded file. The recorder must be stopped.
+
+```
+recorder = p.media.get_recorder("/tmp/recording.caf")
+recorder.record()
+recorder.stop()
+recorder.delete_recording()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
+
+````
+async def delete_recording(self) -> None:
+    """Delete the recorded file. The recorder must be stopped.
+
+    ```python
+    recorder = p.media.get_recorder("/tmp/recording.caf")
+    recorder.record()
+    recorder.stop()
+    recorder.delete_recording()
+    ```
+    """
+    if not await self._recorder.objc_call("deleteRecording"):
+        raise BadReturnValueError("deleteRecording failed")
+````
+
+#### recording
+
+```
+recording() -> bool
+```
+
+Return whether the recorder is recording right now.
+
+```
+recorder = p.media.get_recorder("/tmp/recording.caf")
+recorder.recording()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
+
+````
+async def recording(self) -> bool:
+    """Return whether the recorder is recording right now.
+
+    ```python
+    recorder = p.media.get_recorder("/tmp/recording.caf")
+    recorder.recording()
+    ```
+    """
+    return bool(await self._recorder.objc_call("isRecording"))
+````
 
 ### Player
 
@@ -6447,7 +10202,7 @@ Wrapper for AVAudioPlayer https://developer.apple.com/documentation/avfaudio/ava
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
 
-```
+````
 class Player(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
     """
     Wrapper for AVAudioPlayer
@@ -6468,6 +10223,13 @@ class Player(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_
         await self._player.objc_call("release")
 
     async def play(self) -> None:
+        """Start playing, after activating the audio session with the PlayAndRecord category.
+
+        ```python
+        player = p.media.get_player("/System/Library/Sounds/Ping.aiff")
+        player.play()
+        ```
+        """
         await self._session.set_category(AVAudioSessionCategory.PlayAndRecord)
         await self._session.set_active(True)
         await self._player.objc_call("play")
@@ -6475,24 +10237,272 @@ class Player(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_
             raise RpcFailedToPlayError()
 
     async def pause(self) -> None:
+        """Pause the playback. Call play() to resume.
+
+        ```python
+        player = p.media.get_player("/System/Library/Sounds/Ping.aiff")
+        player.play()
+        player.pause()
+        ```
+        """
         await self._player.objc_call("pause")
 
     async def stop(self) -> None:
+        """Stop the playback and deactivate the audio session.
+
+        ```python
+        player = p.media.get_player("/System/Library/Sounds/Ping.aiff")
+        player.play()
+        player.stop()
+        ```
+        """
         await self._player.objc_call("stop")
         await self._session.set_active(False)
 
     async def set_volume(self, value: float) -> None:
+        """Set the playback volume, from 0.0 (silent) to 1.0 (full volume).
+
+        ```python
+        player = p.media.get_player("/System/Library/Sounds/Ping.aiff")
+        player.set_volume(0.5)
+        player.play()
+        ```
+        """
         await self._player.objc_call("setVolume:", struct.pack("<f", value))
 
     async def playing(self) -> bool:
+        """Return whether the player is playing right now.
+
+        ```python
+        player = p.media.get_player("/System/Library/Sounds/Ping.aiff")
+        player.playing()
+        ```
+        """
         return bool(await self._player.objc_call("isPlaying"))
 
     async def get_loops(self) -> int:
+        """Return how many times the sound is repeated after it was played once (`numberOfLoops`).
+
+        ```python
+        player = p.media.get_player("/System/Library/Sounds/Ping.aiff")
+        player.get_loops()
+        ```
+        """
         return await self._player.objc_call("numberOfLoops")
 
     async def set_loops(self, value: int) -> None:
+        """Set how many times the sound is repeated after it was played once (`numberOfLoops`).
+
+        ```python
+        player = p.media.get_player("/System/Library/Sounds/Ping.aiff")
+        player.set_loops(2)  # play it 3 times
+        player.play()
+        ```
+        """
         await self._player.objc_call("setNumberOfLoops:", value)
+````
+
+#### play
+
 ```
+play() -> None
+```
+
+Start playing, after activating the audio session with the PlayAndRecord category.
+
+```
+player = p.media.get_player("/System/Library/Sounds/Ping.aiff")
+player.play()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
+
+````
+async def play(self) -> None:
+    """Start playing, after activating the audio session with the PlayAndRecord category.
+
+    ```python
+    player = p.media.get_player("/System/Library/Sounds/Ping.aiff")
+    player.play()
+    ```
+    """
+    await self._session.set_category(AVAudioSessionCategory.PlayAndRecord)
+    await self._session.set_active(True)
+    await self._player.objc_call("play")
+    if not await type(self).playing(self):
+        raise RpcFailedToPlayError()
+````
+
+#### pause
+
+```
+pause() -> None
+```
+
+Pause the playback. Call play() to resume.
+
+```
+player = p.media.get_player("/System/Library/Sounds/Ping.aiff")
+player.play()
+player.pause()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
+
+````
+async def pause(self) -> None:
+    """Pause the playback. Call play() to resume.
+
+    ```python
+    player = p.media.get_player("/System/Library/Sounds/Ping.aiff")
+    player.play()
+    player.pause()
+    ```
+    """
+    await self._player.objc_call("pause")
+````
+
+#### stop
+
+```
+stop() -> None
+```
+
+Stop the playback and deactivate the audio session.
+
+```
+player = p.media.get_player("/System/Library/Sounds/Ping.aiff")
+player.play()
+player.stop()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
+
+````
+async def stop(self) -> None:
+    """Stop the playback and deactivate the audio session.
+
+    ```python
+    player = p.media.get_player("/System/Library/Sounds/Ping.aiff")
+    player.play()
+    player.stop()
+    ```
+    """
+    await self._player.objc_call("stop")
+    await self._session.set_active(False)
+````
+
+#### set_volume
+
+```
+set_volume(value: float) -> None
+```
+
+Set the playback volume, from 0.0 (silent) to 1.0 (full volume).
+
+```
+player = p.media.get_player("/System/Library/Sounds/Ping.aiff")
+player.set_volume(0.5)
+player.play()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
+
+````
+async def set_volume(self, value: float) -> None:
+    """Set the playback volume, from 0.0 (silent) to 1.0 (full volume).
+
+    ```python
+    player = p.media.get_player("/System/Library/Sounds/Ping.aiff")
+    player.set_volume(0.5)
+    player.play()
+    ```
+    """
+    await self._player.objc_call("setVolume:", struct.pack("<f", value))
+````
+
+#### playing
+
+```
+playing() -> bool
+```
+
+Return whether the player is playing right now.
+
+```
+player = p.media.get_player("/System/Library/Sounds/Ping.aiff")
+player.playing()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
+
+````
+async def playing(self) -> bool:
+    """Return whether the player is playing right now.
+
+    ```python
+    player = p.media.get_player("/System/Library/Sounds/Ping.aiff")
+    player.playing()
+    ```
+    """
+    return bool(await self._player.objc_call("isPlaying"))
+````
+
+#### get_loops
+
+```
+get_loops() -> int
+```
+
+Return how many times the sound is repeated after it was played once (`numberOfLoops`).
+
+```
+player = p.media.get_player("/System/Library/Sounds/Ping.aiff")
+player.get_loops()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
+
+````
+async def get_loops(self) -> int:
+    """Return how many times the sound is repeated after it was played once (`numberOfLoops`).
+
+    ```python
+    player = p.media.get_player("/System/Library/Sounds/Ping.aiff")
+    player.get_loops()
+    ```
+    """
+    return await self._player.objc_call("numberOfLoops")
+````
+
+#### set_loops
+
+```
+set_loops(value: int) -> None
+```
+
+Set how many times the sound is repeated after it was played once (`numberOfLoops`).
+
+```
+player = p.media.get_player("/System/Library/Sounds/Ping.aiff")
+player.set_loops(2)  # play it 3 times
+player.play()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
+
+````
+async def set_loops(self, value: int) -> None:
+    """Set how many times the sound is repeated after it was played once (`numberOfLoops`).
+
+    ```python
+    player = p.media.get_player("/System/Library/Sounds/Ping.aiff")
+    player.set_loops(2)  # play it 3 times
+    player.play()
+    ```
+    """
+    await self._player.objc_call("setNumberOfLoops:", value)
+````
 
 ### AudioSession
 
@@ -6502,7 +10512,7 @@ wrapper for AVAudioSession https://developer.apple.com/documentation/avfaudio/av
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
 
-```
+````
 class AudioSession(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
     """
     wrapper for AVAudioSession
@@ -6515,13 +10525,35 @@ class AudioSession(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[Darwin
 
     @classmethod
     async def create(cls, client: "DarwinClient[DarwinSymbolT_co]") -> Self:
+        """Wrap the shared AVAudioSession of the server process. `p.media.session()` returns a cached one.
+
+        ```python
+        from rpcclient.clients.darwin.subsystems.media import AudioSession
+        session = AudioSession.create(p)
+        session.is_active()
+        ```
+        """
         session = await (await client.symbols.objc_getClass("AVAudioSession")).objc_call("sharedInstance")
         return cls(client, session)
 
     async def set_active(self, is_active: bool) -> None:
+        """Activate or deactivate the audio session.
+
+        ```python
+        session = p.media.session()
+        session.set_active(True)
+        ```
+        """
         await self._session.objc_call("setActive:error:", is_active, 0)
 
     async def set_mode(self, mode: AVAudioSessionMode) -> None:
+        """Set the audio session's mode.
+
+        ```python
+        session = p.media.session()
+        session.set_mode(AVAudioSessionMode.VoiceChat)
+        ```
+        """
         await self._session.objc_call(
             "setMode:error:",
             await self._client.symbols[mode.value].getindex(0),
@@ -6535,6 +10567,13 @@ class AudioSession(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[Darwin
         route_sharing_policy: AVAudioSessionRouteSharingPolicy = AVAudioSessionRouteSharingPolicy.Default,
         options: AVAudioSessionCategoryOptions = AVAudioSessionCategoryOptions.DefaultToSpeaker,
     ) -> None:
+        """Set the audio session's category, together with its mode, route sharing policy and options.
+
+        ```python
+        session = p.media.session()
+        session.set_category(AVAudioSessionCategory.Playback, AVAudioSessionMode.SpokenAudio)
+        ```
+        """
         await self._session.objc_call(
             "setCategory:mode:routeSharingPolicy:options:error:",
             await self._client.symbols[category.value].getindex(0),
@@ -6545,26 +10584,395 @@ class AudioSession(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[Darwin
         )
 
     async def set_interruption_priority(self, priority: InterruptionPriority) -> None:
+        """Set the priority of the audio session over the audio of other processes.
+
+        ```python
+        session = p.media.session()
+        session.set_interruption_priority(InterruptionPriority.PhoneCall)
+        ```
+        """
         await self._session.objc_call("setInterruptionPriority:error:", priority, 0)
 
     async def override_output_audio_port(self, port: int) -> None:
+        """Override the output port with an AVAudioSessionPortOverride value (`overrideOutputAudioPort:error:`).
+
+        ```python
+        session = p.media.session()
+        session.override_output_audio_port(0x73706B72)  # AVAudioSessionPortOverrideSpeaker ('spkr')
+        ```
+        """
         await self._session.objc_call("overrideOutputAudioPort:error:", port, 0)
 
     async def other_audio_playing(self) -> bool:
+        """Return whether another process is playing audio right now.
+
+        ```python
+        session = p.media.session()
+        session.other_audio_playing()
+        ```
+        """
         return bool(await self._session.objc_call("isOtherAudioPlaying"))
 
     async def record_permission(self) -> str:
+        """Return the record permission of the server process as its four-character code, e.g. 'grnt' (granted) or
+        'undt' (undetermined).
+
+        ```python
+        session = p.media.session()
+        session.record_permission()
+        ```
+        """
         return struct.pack("<I", await self._session.objc_call("recordPermission"))[::-1].decode()
 
     async def available_categories(self) -> list[str]:
+        """Return the names of the audio session categories the device supports.
+
+        ```python
+        session = p.media.session()
+        session.available_categories()  # ['AVAudioSessionCategoryAmbient', ...]
+        ```
+        """
         return await (await self._session.objc_call("availableCategories")).py(list)
 
     async def available_modes(self) -> list[str]:
+        """Return the names of the audio session modes the device supports.
+
+        ```python
+        session = p.media.session()
+        session.available_modes()  # ['AVAudioSessionModeDefault', ...]
+        ```
+        """
         return await (await self._session.objc_call("availableModes")).py(list)
 
     async def is_active(self) -> bool:
+        """Return whether the audio session is active.
+
+        ```python
+        session = p.media.session()
+        session.is_active()
+        ```
+        """
         return bool(await self._session.objc_call("isActive"))
+````
+
+#### create
+
 ```
+create(client: DarwinClient[DarwinSymbolT_co]) -> Self
+```
+
+Wrap the shared AVAudioSession of the server process. `p.media.session()` returns a cached one.
+
+```
+from rpcclient.clients.darwin.subsystems.media import AudioSession
+session = AudioSession.create(p)
+session.is_active()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
+
+````
+@classmethod
+async def create(cls, client: "DarwinClient[DarwinSymbolT_co]") -> Self:
+    """Wrap the shared AVAudioSession of the server process. `p.media.session()` returns a cached one.
+
+    ```python
+    from rpcclient.clients.darwin.subsystems.media import AudioSession
+    session = AudioSession.create(p)
+    session.is_active()
+    ```
+    """
+    session = await (await client.symbols.objc_getClass("AVAudioSession")).objc_call("sharedInstance")
+    return cls(client, session)
+````
+
+#### set_active
+
+```
+set_active(is_active: bool) -> None
+```
+
+Activate or deactivate the audio session.
+
+```
+session = p.media.session()
+session.set_active(True)
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
+
+````
+async def set_active(self, is_active: bool) -> None:
+    """Activate or deactivate the audio session.
+
+    ```python
+    session = p.media.session()
+    session.set_active(True)
+    ```
+    """
+    await self._session.objc_call("setActive:error:", is_active, 0)
+````
+
+#### set_mode
+
+```
+set_mode(mode: AVAudioSessionMode) -> None
+```
+
+Set the audio session's mode.
+
+```
+session = p.media.session()
+session.set_mode(AVAudioSessionMode.VoiceChat)
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
+
+````
+async def set_mode(self, mode: AVAudioSessionMode) -> None:
+    """Set the audio session's mode.
+
+    ```python
+    session = p.media.session()
+    session.set_mode(AVAudioSessionMode.VoiceChat)
+    ```
+    """
+    await self._session.objc_call(
+        "setMode:error:",
+        await self._client.symbols[mode.value].getindex(0),
+        0,
+    )
+````
+
+#### set_category
+
+```
+set_category(category: AVAudioSessionCategory, mode: AVAudioSessionMode = AVAudioSessionMode.Default, route_sharing_policy: AVAudioSessionRouteSharingPolicy = AVAudioSessionRouteSharingPolicy.Default, options: AVAudioSessionCategoryOptions = AVAudioSessionCategoryOptions.DefaultToSpeaker) -> None
+```
+
+Set the audio session's category, together with its mode, route sharing policy and options.
+
+```
+session = p.media.session()
+session.set_category(AVAudioSessionCategory.Playback, AVAudioSessionMode.SpokenAudio)
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
+
+````
+async def set_category(
+    self,
+    category: AVAudioSessionCategory,
+    mode: AVAudioSessionMode = AVAudioSessionMode.Default,
+    route_sharing_policy: AVAudioSessionRouteSharingPolicy = AVAudioSessionRouteSharingPolicy.Default,
+    options: AVAudioSessionCategoryOptions = AVAudioSessionCategoryOptions.DefaultToSpeaker,
+) -> None:
+    """Set the audio session's category, together with its mode, route sharing policy and options.
+
+    ```python
+    session = p.media.session()
+    session.set_category(AVAudioSessionCategory.Playback, AVAudioSessionMode.SpokenAudio)
+    ```
+    """
+    await self._session.objc_call(
+        "setCategory:mode:routeSharingPolicy:options:error:",
+        await self._client.symbols[category.value].getindex(0),
+        await self._client.symbols[mode.value].getindex(0),
+        route_sharing_policy,
+        options,
+        0,
+    )
+````
+
+#### set_interruption_priority
+
+```
+set_interruption_priority(priority: InterruptionPriority) -> None
+```
+
+Set the priority of the audio session over the audio of other processes.
+
+```
+session = p.media.session()
+session.set_interruption_priority(InterruptionPriority.PhoneCall)
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
+
+````
+async def set_interruption_priority(self, priority: InterruptionPriority) -> None:
+    """Set the priority of the audio session over the audio of other processes.
+
+    ```python
+    session = p.media.session()
+    session.set_interruption_priority(InterruptionPriority.PhoneCall)
+    ```
+    """
+    await self._session.objc_call("setInterruptionPriority:error:", priority, 0)
+````
+
+#### override_output_audio_port
+
+```
+override_output_audio_port(port: int) -> None
+```
+
+Override the output port with an AVAudioSessionPortOverride value (`overrideOutputAudioPort:error:`).
+
+```
+session = p.media.session()
+session.override_output_audio_port(0x73706B72)  # AVAudioSessionPortOverrideSpeaker ('spkr')
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
+
+````
+async def override_output_audio_port(self, port: int) -> None:
+    """Override the output port with an AVAudioSessionPortOverride value (`overrideOutputAudioPort:error:`).
+
+    ```python
+    session = p.media.session()
+    session.override_output_audio_port(0x73706B72)  # AVAudioSessionPortOverrideSpeaker ('spkr')
+    ```
+    """
+    await self._session.objc_call("overrideOutputAudioPort:error:", port, 0)
+````
+
+#### other_audio_playing
+
+```
+other_audio_playing() -> bool
+```
+
+Return whether another process is playing audio right now.
+
+```
+session = p.media.session()
+session.other_audio_playing()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
+
+````
+async def other_audio_playing(self) -> bool:
+    """Return whether another process is playing audio right now.
+
+    ```python
+    session = p.media.session()
+    session.other_audio_playing()
+    ```
+    """
+    return bool(await self._session.objc_call("isOtherAudioPlaying"))
+````
+
+#### record_permission
+
+```
+record_permission() -> str
+```
+
+Return the record permission of the server process as its four-character code, e.g. 'grnt' (granted) or 'undt' (undetermined).
+
+```
+session = p.media.session()
+session.record_permission()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
+
+````
+async def record_permission(self) -> str:
+    """Return the record permission of the server process as its four-character code, e.g. 'grnt' (granted) or
+    'undt' (undetermined).
+
+    ```python
+    session = p.media.session()
+    session.record_permission()
+    ```
+    """
+    return struct.pack("<I", await self._session.objc_call("recordPermission"))[::-1].decode()
+````
+
+#### available_categories
+
+```
+available_categories() -> list[str]
+```
+
+Return the names of the audio session categories the device supports.
+
+```
+session = p.media.session()
+session.available_categories()  # ['AVAudioSessionCategoryAmbient', ...]
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
+
+````
+async def available_categories(self) -> list[str]:
+    """Return the names of the audio session categories the device supports.
+
+    ```python
+    session = p.media.session()
+    session.available_categories()  # ['AVAudioSessionCategoryAmbient', ...]
+    ```
+    """
+    return await (await self._session.objc_call("availableCategories")).py(list)
+````
+
+#### available_modes
+
+```
+available_modes() -> list[str]
+```
+
+Return the names of the audio session modes the device supports.
+
+```
+session = p.media.session()
+session.available_modes()  # ['AVAudioSessionModeDefault', ...]
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
+
+````
+async def available_modes(self) -> list[str]:
+    """Return the names of the audio session modes the device supports.
+
+    ```python
+    session = p.media.session()
+    session.available_modes()  # ['AVAudioSessionModeDefault', ...]
+    ```
+    """
+    return await (await self._session.objc_call("availableModes")).py(list)
+````
+
+#### is_active
+
+```
+is_active() -> bool
+```
+
+Return whether the audio session is active.
+
+```
+session = p.media.session()
+session.is_active()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
+
+````
+async def is_active(self) -> bool:
+    """Return whether the audio session is active.
+
+    ```python
+    session = p.media.session()
+    session.is_active()
+    ```
+    """
+    return bool(await self._session.objc_call("isActive"))
+````
 
 ### DarwinMedia
 
@@ -6574,7 +10982,7 @@ Media utils
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
 
-```
+````
 class DarwinMedia(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
     """Media utils"""
 
@@ -6587,9 +10995,24 @@ class DarwinMedia(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinS
 
     @cached_async_method
     async def session(self) -> AudioSession[DarwinSymbolT_co]:
+        """Return the shared audio session of the server process (created once, then cached).
+
+        ```python
+        session = p.media.session()
+        session.available_categories()  # ['AVAudioSessionCategoryAmbient', ...]
+        ```
+        """
         return await AudioSession.create(self._client)
 
     async def get_recorder(self, filename: str | PurePath) -> Recorder[DarwinSymbolT_co]:
+        """Create a recorder that writes a mono 8kHz recording into `filename`, a path on the target.
+
+        ```python
+        recorder = p.media.get_recorder("/tmp/recording.caf")
+        recorder.record()
+        recorder.stop()
+        ```
+        """
         url = await (await self._client.symbols.objc_getClass("NSURL")).objc_call(
             "fileURLWithPath:", await self._client.cf(str(filename))
         )
@@ -6607,6 +11030,13 @@ class DarwinMedia(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinS
         return Recorder(self._client, await type(self).session(self), recorder)
 
     async def get_player(self, filename: str | PurePath) -> Player[DarwinSymbolT_co]:
+        """Create a player for the audio file `filename`, a path on the target.
+
+        ```python
+        player = p.media.get_player("/System/Library/Sounds/Ping.aiff")
+        player.play()
+        ```
+        """
         NSURL = await self._client.symbols.objc_getClass("NSURL")
         url = await NSURL.objc_call("fileURLWithPath:", await self._client.cf(str(filename)))
 
@@ -6614,7 +11044,111 @@ class DarwinMedia(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinS
         player = await (await AVAudioPlayer.objc_call("alloc")).objc_call("initWithContentsOfURL:error:", url, 0)
 
         return Player(self._client, await type(self).session(self), player)
+````
+
+#### session
+
 ```
+session() -> AudioSession[DarwinSymbolT_co]
+```
+
+Return the shared audio session of the server process (created once, then cached).
+
+```
+session = p.media.session()
+session.available_categories()  # ['AVAudioSessionCategoryAmbient', ...]
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
+
+````
+@cached_async_method
+async def session(self) -> AudioSession[DarwinSymbolT_co]:
+    """Return the shared audio session of the server process (created once, then cached).
+
+    ```python
+    session = p.media.session()
+    session.available_categories()  # ['AVAudioSessionCategoryAmbient', ...]
+    ```
+    """
+    return await AudioSession.create(self._client)
+````
+
+#### get_recorder
+
+```
+get_recorder(filename: str | PurePath) -> Recorder[DarwinSymbolT_co]
+```
+
+Create a recorder that writes a mono 8kHz recording into `filename`, a path on the target.
+
+```
+recorder = p.media.get_recorder("/tmp/recording.caf")
+recorder.record()
+recorder.stop()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
+
+````
+async def get_recorder(self, filename: str | PurePath) -> Recorder[DarwinSymbolT_co]:
+    """Create a recorder that writes a mono 8kHz recording into `filename`, a path on the target.
+
+    ```python
+    recorder = p.media.get_recorder("/tmp/recording.caf")
+    recorder.record()
+    recorder.stop()
+    ```
+    """
+    url = await (await self._client.symbols.objc_getClass("NSURL")).objc_call(
+        "fileURLWithPath:", await self._client.cf(str(filename))
+    )
+    settings = await self._client.cf({
+        "AVEncoderQualityKey": 100,
+        "AVEncoderBitRateKey": 16,
+        "AVNumberOfChannelsKey": 1,
+        "AVSampleRateKey": 8000.0,
+    })
+    AVAudioRecorder = await self._client.symbols.objc_getClass("AVAudioRecorder")
+    recorder = await (await AVAudioRecorder.objc_call("alloc")).objc_call(
+        "initWithURL:settings:error:", url, settings, 0
+    )
+
+    return Recorder(self._client, await type(self).session(self), recorder)
+````
+
+#### get_player
+
+```
+get_player(filename: str | PurePath) -> Player[DarwinSymbolT_co]
+```
+
+Create a player for the audio file `filename`, a path on the target.
+
+```
+player = p.media.get_player("/System/Library/Sounds/Ping.aiff")
+player.play()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/media.py`
+
+````
+async def get_player(self, filename: str | PurePath) -> Player[DarwinSymbolT_co]:
+    """Create a player for the audio file `filename`, a path on the target.
+
+    ```python
+    player = p.media.get_player("/System/Library/Sounds/Ping.aiff")
+    player.play()
+    ```
+    """
+    NSURL = await self._client.symbols.objc_getClass("NSURL")
+    url = await NSURL.objc_call("fileURLWithPath:", await self._client.cf(str(filename)))
+
+    AVAudioPlayer = await self._client.symbols.objc_getClass("AVAudioPlayer")
+    player = await (await AVAudioPlayer.objc_call("alloc")).objc_call("initWithContentsOfURL:error:", url, 0)
+
+    return Player(self._client, await type(self).session(self), player)
+````
 
 ## Preferences
 
@@ -6652,7 +11186,7 @@ representation of a remote IOService
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/ioregistry.py`
 
-```
+````
 class IOService(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
     """representation of a remote IOService"""
 
@@ -6664,6 +11198,15 @@ class IOService(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
 
     @classmethod
     async def create(cls, client: "DarwinClient[DarwinSymbolT_co]", service: int) -> Self:
+        """Wrap the registry entry `service` (an `io_registry_entry_t`), reading its name.
+
+        ```python
+        from rpcclient.clients.darwin.subsystems.ioregistry import IOService
+        entry = p.symbols.IOServiceGetMatchingService(0, p.symbols.IOServiceMatching("IOPMPowerSource"))
+        service = IOService.create(p, entry)
+        service.name  # e.g. 'AppleSmartBattery'
+        ```
+        """
         async with client.safe_malloc(IO_NAME_SIZE) as name:
             if await client.symbols.IORegistryEntryGetName(service, name):
                 raise BadReturnValueError("IORegistryEntryGetName failed")
@@ -6672,6 +11215,13 @@ class IOService(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return cls(client, client.symbol(service), name)
 
     async def properties(self) -> dict:
+        """Return all of the entry's properties.
+
+        ```python
+        root = p.ioregistry.root()
+        root.properties()["IOKitBuildVersion"]  # 'Darwin Kernel Version ...'
+        ```
+        """
         async with self._client.safe_malloc(8) as p_properties:
             if await self._client.symbols.IORegistryEntryCreateCFProperties(
                 self._service, p_properties, kCFAllocatorDefault, 0
@@ -6692,11 +11242,25 @@ class IOService(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return self._iter()
 
     async def set(self, properties: dict) -> None:
+        """Set properties of the entry (`IORegistryEntrySetCFProperties`).
+
+        ```python
+        power_source = p.ioregistry.power_source()
+        power_source.set({"CurrentCapacity": 50})
+        ```
+        """
         await self._client.symbols.IORegistryEntrySetCFProperties(self._service, await self._client.cf(properties))
 
     async def get(
         self, key: str, typ: type[CfSerializableT] | tuple[type[CfSerializableT], ...] = _CfSerializableAny
     ) -> CfSerializableT:
+        """Return the entry's property `key`, or None if it has none. With `typ`, assert the value is of that type.
+
+        ```python
+        root = p.ioregistry.root()
+        root.get("IOKitBuildVersion", str)  # 'Darwin Kernel Version ...'
+        ```
+        """
         return await (
             await self._client.symbols.IORegistryEntryCreateCFProperty(
                 self._service, await self._client.cf(key), kCFAllocatorDefault, 0
@@ -6708,7 +11272,711 @@ class IOService(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
 
     def __repr__(self):
         return f"<{self.__class__.__name__} NAME:{self.name}>"
+````
+
+#### create
+
 ```
+create(client: DarwinClient[DarwinSymbolT_co], service: int) -> Self
+```
+
+Wrap the registry entry `service` (an `io_registry_entry_t`), reading its name.
+
+```
+from rpcclient.clients.darwin.subsystems.ioregistry import IOService
+entry = p.symbols.IOServiceGetMatchingService(0, p.symbols.IOServiceMatching("IOPMPowerSource"))
+service = IOService.create(p, entry)
+service.name  # e.g. 'AppleSmartBattery'
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/ioregistry.py`
+
+````
+@classmethod
+async def create(cls, client: "DarwinClient[DarwinSymbolT_co]", service: int) -> Self:
+    """Wrap the registry entry `service` (an `io_registry_entry_t`), reading its name.
+
+    ```python
+    from rpcclient.clients.darwin.subsystems.ioregistry import IOService
+    entry = p.symbols.IOServiceGetMatchingService(0, p.symbols.IOServiceMatching("IOPMPowerSource"))
+    service = IOService.create(p, entry)
+    service.name  # e.g. 'AppleSmartBattery'
+    ```
+    """
+    async with client.safe_malloc(IO_NAME_SIZE) as name:
+        if await client.symbols.IORegistryEntryGetName(service, name):
+            raise BadReturnValueError("IORegistryEntryGetName failed")
+        name = await name.peek_str()
+
+    return cls(client, client.symbol(service), name)
+````
+
+#### properties
+
+```
+properties() -> dict
+```
+
+Return all of the entry's properties.
+
+```
+root = p.ioregistry.root()
+root.properties()["IOKitBuildVersion"]  # 'Darwin Kernel Version ...'
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/ioregistry.py`
+
+````
+async def properties(self) -> dict:
+    """Return all of the entry's properties.
+
+    ```python
+    root = p.ioregistry.root()
+    root.properties()["IOKitBuildVersion"]  # 'Darwin Kernel Version ...'
+    ```
+    """
+    async with self._client.safe_malloc(8) as p_properties:
+        if await self._client.symbols.IORegistryEntryCreateCFProperties(
+            self._service, p_properties, kCFAllocatorDefault, 0
+        ):
+            raise BadReturnValueError("IORegistryEntryCreateCFProperties failed")
+        return await (await p_properties.getindex(0)).py(dict)
+````
+
+#### set
+
+```
+set(properties: dict) -> None
+```
+
+Set properties of the entry (`IORegistryEntrySetCFProperties`).
+
+```
+power_source = p.ioregistry.power_source()
+power_source.set({"CurrentCapacity": 50})
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/ioregistry.py`
+
+````
+async def set(self, properties: dict) -> None:
+    """Set properties of the entry (`IORegistryEntrySetCFProperties`).
+
+    ```python
+    power_source = p.ioregistry.power_source()
+    power_source.set({"CurrentCapacity": 50})
+    ```
+    """
+    await self._client.symbols.IORegistryEntrySetCFProperties(self._service, await self._client.cf(properties))
+````
+
+#### get
+
+```
+get(key: str, typ: type[CfSerializableT] | tuple[type[CfSerializableT], ...] = _CfSerializableAny) -> CfSerializableT
+```
+
+Return the entry's property `key`, or None if it has none. With `typ`, assert the value is of that type.
+
+```
+root = p.ioregistry.root()
+root.get("IOKitBuildVersion", str)  # 'Darwin Kernel Version ...'
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/ioregistry.py`
+
+````
+async def get(
+    self, key: str, typ: type[CfSerializableT] | tuple[type[CfSerializableT], ...] = _CfSerializableAny
+) -> CfSerializableT:
+    """Return the entry's property `key`, or None if it has none. With `typ`, assert the value is of that type.
+
+    ```python
+    root = p.ioregistry.root()
+    root.get("IOKitBuildVersion", str)  # 'Darwin Kernel Version ...'
+    ```
+    """
+    return await (
+        await self._client.symbols.IORegistryEntryCreateCFProperty(
+            self._service, await self._client.cf(key), kCFAllocatorDefault, 0
+        )
+    ).py(typ)
+````
+
+### BacklightControlService
+
+Bases: `IOService[DarwinSymbolT_co]`
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/ioregistry.py`
+
+````
+class BacklightControlService(IOService[DarwinSymbolT_co]):
+    async def display_parameters(self) -> dict:
+        """Return the `IODisplayParameters` property: the display's parameters, such as `brightness`.
+
+        ```python
+        backlight = p.ioregistry.backlight_control()
+        backlight.display_parameters()["brightness"]["value"]
+        ```
+        """
+        return await self.get("IODisplayParameters", dict)
+
+    async def get_brightness(self) -> int:
+        """Return the raw brightness value.
+
+        ```python
+        backlight = p.ioregistry.backlight_control()
+        backlight.get_brightness()
+        ```
+        """
+        return (await type(self).display_parameters(self))["brightness"]["value"]
+
+    async def set_brightness(self, value: int) -> None:
+        """Set the raw brightness value; 0 also turns the backlight off.
+
+        ```python
+        backlight = p.ioregistry.backlight_control()
+        backlight.set_brightness(backlight.get_brightness() // 2)
+        ```
+        """
+        await self.set({"EnableBacklight": bool(value)})
+        await self.set({"brightness": value})
+````
+
+#### display_parameters
+
+```
+display_parameters() -> dict
+```
+
+Return the `IODisplayParameters` property: the display's parameters, such as `brightness`.
+
+```
+backlight = p.ioregistry.backlight_control()
+backlight.display_parameters()["brightness"]["value"]
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/ioregistry.py`
+
+````
+async def display_parameters(self) -> dict:
+    """Return the `IODisplayParameters` property: the display's parameters, such as `brightness`.
+
+    ```python
+    backlight = p.ioregistry.backlight_control()
+    backlight.display_parameters()["brightness"]["value"]
+    ```
+    """
+    return await self.get("IODisplayParameters", dict)
+````
+
+#### get_brightness
+
+```
+get_brightness() -> int
+```
+
+Return the raw brightness value.
+
+```
+backlight = p.ioregistry.backlight_control()
+backlight.get_brightness()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/ioregistry.py`
+
+````
+async def get_brightness(self) -> int:
+    """Return the raw brightness value.
+
+    ```python
+    backlight = p.ioregistry.backlight_control()
+    backlight.get_brightness()
+    ```
+    """
+    return (await type(self).display_parameters(self))["brightness"]["value"]
+````
+
+#### set_brightness
+
+```
+set_brightness(value: int) -> None
+```
+
+Set the raw brightness value; 0 also turns the backlight off.
+
+```
+backlight = p.ioregistry.backlight_control()
+backlight.set_brightness(backlight.get_brightness() // 2)
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/ioregistry.py`
+
+````
+async def set_brightness(self, value: int) -> None:
+    """Set the raw brightness value; 0 also turns the backlight off.
+
+    ```python
+    backlight = p.ioregistry.backlight_control()
+    backlight.set_brightness(backlight.get_brightness() // 2)
+    ```
+    """
+    await self.set({"EnableBacklight": bool(value)})
+    await self.set({"brightness": value})
+````
+
+### PowerSourceService
+
+Bases: `IOService[DarwinSymbolT_co]`
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/ioregistry.py`
+
+````
+class PowerSourceService(IOService[DarwinSymbolT_co]):
+    async def battery_voltage(self) -> int:
+        """Return the battery's raw voltage (the `AppleRawBatteryVoltage` property).
+
+        ```python
+        power_source = p.ioregistry.power_source()
+        power_source.battery_voltage()
+        ```
+        """
+        return await self.get("AppleRawBatteryVoltage", int)
+
+    async def get_charging(self) -> bool:
+        """Return whether the battery is charging.
+
+        ```python
+        power_source = p.ioregistry.power_source()
+        power_source.get_charging()
+        ```
+        """
+        return await self.get("IsCharging", bool)
+
+    async def set_charging(self, value: bool) -> None:
+        """Make the power source report that it is charging and connected to external power, or neither.
+
+        ```python
+        power_source = p.ioregistry.power_source()
+        power_source.set_charging(False)
+        ```
+        """
+        await self.set({"IsCharging": value, "ExternalConnected": value})
+
+    async def get_external_connected(self) -> bool:
+        """Return whether external power is connected.
+
+        ```python
+        power_source = p.ioregistry.power_source()
+        power_source.get_external_connected()
+        ```
+        """
+        return await self.get("ExternalConnected", bool)
+
+    async def set_external_connected(self, value: bool) -> None:
+        """Make the power source report whether external power is connected.
+
+        ```python
+        power_source = p.ioregistry.power_source()
+        power_source.set_external_connected(False)
+        ```
+        """
+        await self.set({"ExternalConnected": value})
+
+    async def get_current_capacity(self) -> int:
+        """Return the battery's current capacity (the `CurrentCapacity` property).
+
+        ```python
+        power_source = p.ioregistry.power_source()
+        power_source.get_current_capacity()
+        ```
+        """
+        return await self.get("CurrentCapacity", int)
+
+    async def set_current_capacity(self, value: int) -> None:
+        """Make the power source report the given current capacity.
+
+        ```python
+        power_source = p.ioregistry.power_source()
+        power_source.set_current_capacity(50)
+        ```
+        """
+        await self.set({"CurrentCapacity": value})
+
+    async def get_at_warn_level(self) -> bool:
+        """Return whether the battery is at its low-battery warning level.
+
+        ```python
+        power_source = p.ioregistry.power_source()
+        power_source.get_at_warn_level()
+        ```
+        """
+        return await self.get("AtWarnLevel", bool)
+
+    async def set_at_warn_level(self, value: bool) -> None:
+        """Make the power source report whether the battery is at its low-battery warning level.
+
+        ```python
+        power_source = p.ioregistry.power_source()
+        power_source.set_at_warn_level(True)
+        ```
+        """
+        await self.set({"AtWarnLevel": value})
+
+    async def time_remaining(self) -> int:
+        """Return the `TimeRemaining` property of the power source.
+
+        ```python
+        power_source = p.ioregistry.power_source()
+        power_source.time_remaining()
+        ```
+        """
+        return await self.get("TimeRemaining", int)
+
+    async def get_temperature(self) -> int:
+        """Return the battery's temperature (the `Temperature` property).
+
+        ```python
+        power_source = p.ioregistry.power_source()
+        power_source.get_temperature()
+        ```
+        """
+        return await self.get("Temperature", int)
+
+    async def set_temperature(self, value: int) -> None:
+        """Make the power source report the given temperature.
+
+        ```python
+        power_source = p.ioregistry.power_source()
+        power_source.set_temperature(3000)
+        ```
+        """
+        await self.set({"Temperature": value})
+````
+
+#### battery_voltage
+
+```
+battery_voltage() -> int
+```
+
+Return the battery's raw voltage (the `AppleRawBatteryVoltage` property).
+
+```
+power_source = p.ioregistry.power_source()
+power_source.battery_voltage()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/ioregistry.py`
+
+````
+async def battery_voltage(self) -> int:
+    """Return the battery's raw voltage (the `AppleRawBatteryVoltage` property).
+
+    ```python
+    power_source = p.ioregistry.power_source()
+    power_source.battery_voltage()
+    ```
+    """
+    return await self.get("AppleRawBatteryVoltage", int)
+````
+
+#### get_charging
+
+```
+get_charging() -> bool
+```
+
+Return whether the battery is charging.
+
+```
+power_source = p.ioregistry.power_source()
+power_source.get_charging()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/ioregistry.py`
+
+````
+async def get_charging(self) -> bool:
+    """Return whether the battery is charging.
+
+    ```python
+    power_source = p.ioregistry.power_source()
+    power_source.get_charging()
+    ```
+    """
+    return await self.get("IsCharging", bool)
+````
+
+#### set_charging
+
+```
+set_charging(value: bool) -> None
+```
+
+Make the power source report that it is charging and connected to external power, or neither.
+
+```
+power_source = p.ioregistry.power_source()
+power_source.set_charging(False)
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/ioregistry.py`
+
+````
+async def set_charging(self, value: bool) -> None:
+    """Make the power source report that it is charging and connected to external power, or neither.
+
+    ```python
+    power_source = p.ioregistry.power_source()
+    power_source.set_charging(False)
+    ```
+    """
+    await self.set({"IsCharging": value, "ExternalConnected": value})
+````
+
+#### get_external_connected
+
+```
+get_external_connected() -> bool
+```
+
+Return whether external power is connected.
+
+```
+power_source = p.ioregistry.power_source()
+power_source.get_external_connected()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/ioregistry.py`
+
+````
+async def get_external_connected(self) -> bool:
+    """Return whether external power is connected.
+
+    ```python
+    power_source = p.ioregistry.power_source()
+    power_source.get_external_connected()
+    ```
+    """
+    return await self.get("ExternalConnected", bool)
+````
+
+#### set_external_connected
+
+```
+set_external_connected(value: bool) -> None
+```
+
+Make the power source report whether external power is connected.
+
+```
+power_source = p.ioregistry.power_source()
+power_source.set_external_connected(False)
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/ioregistry.py`
+
+````
+async def set_external_connected(self, value: bool) -> None:
+    """Make the power source report whether external power is connected.
+
+    ```python
+    power_source = p.ioregistry.power_source()
+    power_source.set_external_connected(False)
+    ```
+    """
+    await self.set({"ExternalConnected": value})
+````
+
+#### get_current_capacity
+
+```
+get_current_capacity() -> int
+```
+
+Return the battery's current capacity (the `CurrentCapacity` property).
+
+```
+power_source = p.ioregistry.power_source()
+power_source.get_current_capacity()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/ioregistry.py`
+
+````
+async def get_current_capacity(self) -> int:
+    """Return the battery's current capacity (the `CurrentCapacity` property).
+
+    ```python
+    power_source = p.ioregistry.power_source()
+    power_source.get_current_capacity()
+    ```
+    """
+    return await self.get("CurrentCapacity", int)
+````
+
+#### set_current_capacity
+
+```
+set_current_capacity(value: int) -> None
+```
+
+Make the power source report the given current capacity.
+
+```
+power_source = p.ioregistry.power_source()
+power_source.set_current_capacity(50)
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/ioregistry.py`
+
+````
+async def set_current_capacity(self, value: int) -> None:
+    """Make the power source report the given current capacity.
+
+    ```python
+    power_source = p.ioregistry.power_source()
+    power_source.set_current_capacity(50)
+    ```
+    """
+    await self.set({"CurrentCapacity": value})
+````
+
+#### get_at_warn_level
+
+```
+get_at_warn_level() -> bool
+```
+
+Return whether the battery is at its low-battery warning level.
+
+```
+power_source = p.ioregistry.power_source()
+power_source.get_at_warn_level()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/ioregistry.py`
+
+````
+async def get_at_warn_level(self) -> bool:
+    """Return whether the battery is at its low-battery warning level.
+
+    ```python
+    power_source = p.ioregistry.power_source()
+    power_source.get_at_warn_level()
+    ```
+    """
+    return await self.get("AtWarnLevel", bool)
+````
+
+#### set_at_warn_level
+
+```
+set_at_warn_level(value: bool) -> None
+```
+
+Make the power source report whether the battery is at its low-battery warning level.
+
+```
+power_source = p.ioregistry.power_source()
+power_source.set_at_warn_level(True)
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/ioregistry.py`
+
+````
+async def set_at_warn_level(self, value: bool) -> None:
+    """Make the power source report whether the battery is at its low-battery warning level.
+
+    ```python
+    power_source = p.ioregistry.power_source()
+    power_source.set_at_warn_level(True)
+    ```
+    """
+    await self.set({"AtWarnLevel": value})
+````
+
+#### time_remaining
+
+```
+time_remaining() -> int
+```
+
+Return the `TimeRemaining` property of the power source.
+
+```
+power_source = p.ioregistry.power_source()
+power_source.time_remaining()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/ioregistry.py`
+
+````
+async def time_remaining(self) -> int:
+    """Return the `TimeRemaining` property of the power source.
+
+    ```python
+    power_source = p.ioregistry.power_source()
+    power_source.time_remaining()
+    ```
+    """
+    return await self.get("TimeRemaining", int)
+````
+
+#### get_temperature
+
+```
+get_temperature() -> int
+```
+
+Return the battery's temperature (the `Temperature` property).
+
+```
+power_source = p.ioregistry.power_source()
+power_source.get_temperature()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/ioregistry.py`
+
+````
+async def get_temperature(self) -> int:
+    """Return the battery's temperature (the `Temperature` property).
+
+    ```python
+    power_source = p.ioregistry.power_source()
+    power_source.get_temperature()
+    ```
+    """
+    return await self.get("Temperature", int)
+````
+
+#### set_temperature
+
+```
+set_temperature(value: int) -> None
+```
+
+Make the power source report the given temperature.
+
+```
+power_source = p.ioregistry.power_source()
+power_source.set_temperature(3000)
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/ioregistry.py`
+
+````
+async def set_temperature(self, value: int) -> None:
+    """Make the power source report the given temperature.
+
+    ```python
+    power_source = p.ioregistry.power_source()
+    power_source.set_temperature(3000)
+    ```
+    """
+    await self.set({"Temperature": value})
+````
 
 ### IORegistry
 
@@ -6718,7 +11986,7 @@ IORegistry utils https://developer.apple.com/library/archive/documentation/Devic
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/ioregistry.py`
 
-```
+````
 class IORegistry(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
     """
     IORegistry utils
@@ -6732,6 +12000,13 @@ class IORegistry(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSy
         self._client = client
 
     async def backlight_control(self) -> BacklightControlService[DarwinSymbolT_co]:
+        """Return the service that controls the display's backlight (the one with a `backlight-control` property).
+
+        ```python
+        backlight = p.ioregistry.backlight_control()
+        backlight.get_brightness()
+        ```
+        """
         service = await self._client.symbols.IOServiceGetMatchingService(
             0, await self._client.cf({"IOPropertyMatch": {"backlight-control": True}})
         )
@@ -6740,6 +12015,14 @@ class IORegistry(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSy
         return await BacklightControlService.create(self._client, service)
 
     async def power_source(self) -> PowerSourceService[DarwinSymbolT_co]:
+        """Return the `IOPMPowerSource` service: the battery.
+
+        ```python
+        power_source = p.ioregistry.power_source()
+        power_source.name  # e.g. 'AppleSmartBattery'
+        power_source.get_external_connected()
+        ```
+        """
         service = await self._client.symbols.IOServiceGetMatchingService(
             0, await self._client.symbols.IOServiceMatching("IOPMPowerSource")
         )
@@ -6748,12 +12031,119 @@ class IORegistry(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSy
         return await PowerSourceService.create(self._client, service)
 
     async def root(self) -> IOService[DarwinSymbolT_co]:
+        """Return the root entry of the registry. Iterate an entry with `async for` to get its children.
+
+        ```python
+        root = await p.ioregistry.root()
+        async for child in root:
+            print(child.name, len(await child.properties()))
+        ```
+        """
         async with self._client.safe_malloc(4) as p_master_port:
             await self._client.symbols.IOMasterPort(MACH_PORT_NULL, p_master_port)
             return await IOService.create(
                 self._client, await self._client.symbols.IORegistryGetRootEntry(await p_master_port.getindex(0))
             )
+````
+
+#### backlight_control
+
 ```
+backlight_control() -> BacklightControlService[DarwinSymbolT_co]
+```
+
+Return the service that controls the display's backlight (the one with a `backlight-control` property).
+
+```
+backlight = p.ioregistry.backlight_control()
+backlight.get_brightness()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/ioregistry.py`
+
+````
+async def backlight_control(self) -> BacklightControlService[DarwinSymbolT_co]:
+    """Return the service that controls the display's backlight (the one with a `backlight-control` property).
+
+    ```python
+    backlight = p.ioregistry.backlight_control()
+    backlight.get_brightness()
+    ```
+    """
+    service = await self._client.symbols.IOServiceGetMatchingService(
+        0, await self._client.cf({"IOPropertyMatch": {"backlight-control": True}})
+    )
+    if not service:
+        raise RpcClientException("IOServiceGetMatchingService failed")
+    return await BacklightControlService.create(self._client, service)
+````
+
+#### power_source
+
+```
+power_source() -> PowerSourceService[DarwinSymbolT_co]
+```
+
+Return the `IOPMPowerSource` service: the battery.
+
+```
+power_source = p.ioregistry.power_source()
+power_source.name  # e.g. 'AppleSmartBattery'
+power_source.get_external_connected()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/ioregistry.py`
+
+````
+async def power_source(self) -> PowerSourceService[DarwinSymbolT_co]:
+    """Return the `IOPMPowerSource` service: the battery.
+
+    ```python
+    power_source = p.ioregistry.power_source()
+    power_source.name  # e.g. 'AppleSmartBattery'
+    power_source.get_external_connected()
+    ```
+    """
+    service = await self._client.symbols.IOServiceGetMatchingService(
+        0, await self._client.symbols.IOServiceMatching("IOPMPowerSource")
+    )
+    if not service:
+        raise RpcClientException("IOServiceGetMatchingService failed")
+    return await PowerSourceService.create(self._client, service)
+````
+
+#### root
+
+```
+root() -> IOService[DarwinSymbolT_co]
+```
+
+Return the root entry of the registry. Iterate an entry with `async for` to get its children.
+
+```
+root = await p.ioregistry.root()
+async for child in root:
+    print(child.name, len(await child.properties()))
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/ioregistry.py`
+
+````
+async def root(self) -> IOService[DarwinSymbolT_co]:
+    """Return the root entry of the registry. Iterate an entry with `async for` to get its children.
+
+    ```python
+    root = await p.ioregistry.root()
+    async for child in root:
+        print(child.name, len(await child.properties()))
+    ```
+    """
+    async with self._client.safe_malloc(4) as p_master_port:
+        await self._client.symbols.IOMasterPort(MACH_PORT_NULL, p_master_port)
+        return await IOService.create(
+            self._client, await self._client.symbols.IORegistryGetRootEntry(await p_master_port.getindex(0))
+        )
+````
 
 ## Reports
 
@@ -6767,7 +12157,7 @@ equivalent to the data that can be found using the Console app inside the Report
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/reports.py`
 
-```
+````
 class Reports(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
     """equivalent to the data that can be found using the Console app inside the Reports section"""
 
@@ -6776,6 +12166,14 @@ class Reports(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         self.crash_reports: CrashReports[DarwinSymbolT_co] = CrashReports(client, crash_reports_dir)
 
     async def get_logs(self, prefix: str = "") -> list[Path]:
+        """Return the paths of the `.log` files under `var/log` and `Library/Logs` of every root (see `p.roots()`),
+        optionally only those whose name starts with `prefix`.
+
+        ```python
+        p.reports.get_logs()
+        p.reports.get_logs("wifi")  # [PosixPath('/var/log/wifi.log')] on macOS
+        ```
+        """
         result = []
         sub_paths = ["var/log", "Library/Logs"]
         for sub_path in sub_paths:
@@ -6794,9 +12192,84 @@ class Reports(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         return result
 
     async def system_log(self) -> str:
+        """Return the contents of `/var/log/system.log`.
+
+        ```python
+        print(p.reports.system_log())
+        ```
+        """
         async with await self._client.fs.open("/var/log/system.log", "r") as f:
             return (await f.read()).decode()
+````
+
+#### get_logs
+
 ```
+get_logs(prefix: str = '') -> list[Path]
+```
+
+Return the paths of the `.log` files under `var/log` and `Library/Logs` of every root (see `p.roots()`), optionally only those whose name starts with `prefix`.
+
+```
+p.reports.get_logs()
+p.reports.get_logs("wifi")  # [PosixPath('/var/log/wifi.log')] on macOS
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/reports.py`
+
+````
+async def get_logs(self, prefix: str = "") -> list[Path]:
+    """Return the paths of the `.log` files under `var/log` and `Library/Logs` of every root (see `p.roots()`),
+    optionally only those whose name starts with `prefix`.
+
+    ```python
+    p.reports.get_logs()
+    p.reports.get_logs("wifi")  # [PosixPath('/var/log/wifi.log')] on macOS
+    ```
+    """
+    result = []
+    sub_paths = ["var/log", "Library/Logs"]
+    for sub_path in sub_paths:
+        for path in await self._client.roots():
+            path = Path(path) / sub_path
+            if not await self._client.fs.accessible(path):
+                continue
+
+            async for root, _dirs, files in self._client.fs.walk(path, onerror=lambda x: None):
+                for name in files:
+                    if not await self._client.fs.accessible(path):
+                        continue
+
+                    if name.endswith(".log") and name.startswith(prefix):
+                        result.append(Path(root) / name)
+    return result
+````
+
+#### system_log
+
+```
+system_log() -> str
+```
+
+Return the contents of `/var/log/system.log`.
+
+```
+print(p.reports.system_log())
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/reports.py`
+
+````
+async def system_log(self) -> str:
+    """Return the contents of `/var/log/system.log`.
+
+    ```python
+    print(p.reports.system_log())
+    ```
+    """
+    async with await self._client.fs.open("/var/log/system.log", "r") as f:
+        return (await f.read()).decode()
+````
 
 ## Bluetooth
 
@@ -6810,7 +12283,7 @@ bluetooth utils
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/bluetooth.py`
 
-```
+````
 class Bluetooth(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
     """bluetooth utils"""
 
@@ -6837,25 +12310,68 @@ class Bluetooth(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSym
         return self._bluetooth_manager
 
     async def is_on(self) -> bool:
+        """Return whether Bluetooth is turned on.
+
+        ```python
+        p.bluetooth.is_on()
+        ```
+        """
         return await (await self._get_bluetooth_manager()).objc_call("enabled") == 1
 
     async def turn_on(self) -> None:
+        """Turn Bluetooth on.
+
+        ```python
+        p.bluetooth.turn_on()
+        ```
+        """
         await self._set(is_on=1)
 
     async def turn_off(self) -> None:
+        """Turn Bluetooth off.
+
+        ```python
+        p.bluetooth.turn_off()
+        ```
+        """
         await self._set(is_on=0)
 
     async def address(self) -> str | None:
+        """Return the device's own Bluetooth address.
+
+        ```python
+        p.bluetooth.address()
+        ```
+        """
         addr = await (await (await self._get_bluetooth_manager()).objc_call("localAddress")).py()
         assert addr is None or isinstance(addr, str)
+        return addr
 
     async def connected(self) -> bool:
+        """Return whether any Bluetooth device is connected.
+
+        ```python
+        p.bluetooth.connected()
+        ```
+        """
         return bool(await (await self._get_bluetooth_manager()).objc_call("connected"))
 
     async def get_discoverable(self) -> bool:
+        """Return whether the device is discoverable by other Bluetooth devices.
+
+        ```python
+        p.bluetooth.get_discoverable()
+        ```
+        """
         return bool(await (await self._get_bluetooth_manager()).objc_call("isDiscoverable"))
 
     async def set_discoverable(self, value: bool) -> None:
+        """Make the device discoverable by other Bluetooth devices, or not.
+
+        ```python
+        p.bluetooth.set_discoverable(True)
+        ```
+        """
         await (await self._get_bluetooth_manager()).objc_call("setDiscoverable:", value)
 
     async def _set(self, is_on) -> None:
@@ -6864,7 +12380,184 @@ class Bluetooth(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSym
 
     def __repr__(self):
         return f"<{type(self).__name__} (async)>"
+````
+
+#### is_on
+
 ```
+is_on() -> bool
+```
+
+Return whether Bluetooth is turned on.
+
+```
+p.bluetooth.is_on()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/bluetooth.py`
+
+````
+async def is_on(self) -> bool:
+    """Return whether Bluetooth is turned on.
+
+    ```python
+    p.bluetooth.is_on()
+    ```
+    """
+    return await (await self._get_bluetooth_manager()).objc_call("enabled") == 1
+````
+
+#### turn_on
+
+```
+turn_on() -> None
+```
+
+Turn Bluetooth on.
+
+```
+p.bluetooth.turn_on()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/bluetooth.py`
+
+````
+async def turn_on(self) -> None:
+    """Turn Bluetooth on.
+
+    ```python
+    p.bluetooth.turn_on()
+    ```
+    """
+    await self._set(is_on=1)
+````
+
+#### turn_off
+
+```
+turn_off() -> None
+```
+
+Turn Bluetooth off.
+
+```
+p.bluetooth.turn_off()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/bluetooth.py`
+
+````
+async def turn_off(self) -> None:
+    """Turn Bluetooth off.
+
+    ```python
+    p.bluetooth.turn_off()
+    ```
+    """
+    await self._set(is_on=0)
+````
+
+#### address
+
+```
+address() -> str | None
+```
+
+Return the device's own Bluetooth address.
+
+```
+p.bluetooth.address()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/bluetooth.py`
+
+````
+async def address(self) -> str | None:
+    """Return the device's own Bluetooth address.
+
+    ```python
+    p.bluetooth.address()
+    ```
+    """
+    addr = await (await (await self._get_bluetooth_manager()).objc_call("localAddress")).py()
+    assert addr is None or isinstance(addr, str)
+    return addr
+````
+
+#### connected
+
+```
+connected() -> bool
+```
+
+Return whether any Bluetooth device is connected.
+
+```
+p.bluetooth.connected()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/bluetooth.py`
+
+````
+async def connected(self) -> bool:
+    """Return whether any Bluetooth device is connected.
+
+    ```python
+    p.bluetooth.connected()
+    ```
+    """
+    return bool(await (await self._get_bluetooth_manager()).objc_call("connected"))
+````
+
+#### get_discoverable
+
+```
+get_discoverable() -> bool
+```
+
+Return whether the device is discoverable by other Bluetooth devices.
+
+```
+p.bluetooth.get_discoverable()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/bluetooth.py`
+
+````
+async def get_discoverable(self) -> bool:
+    """Return whether the device is discoverable by other Bluetooth devices.
+
+    ```python
+    p.bluetooth.get_discoverable()
+    ```
+    """
+    return bool(await (await self._get_bluetooth_manager()).objc_call("isDiscoverable"))
+````
+
+#### set_discoverable
+
+```
+set_discoverable(value: bool) -> None
+```
+
+Make the device discoverable by other Bluetooth devices, or not.
+
+```
+p.bluetooth.set_discoverable(True)
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/bluetooth.py`
+
+````
+async def set_discoverable(self, value: bool) -> None:
+    """Make the device discoverable by other Bluetooth devices, or not.
+
+    ```python
+    p.bluetooth.set_discoverable(True)
+    ```
+    """
+    await (await self._get_bluetooth_manager()).objc_call("setDiscoverable:", value)
+````
 
 ## XPC
 
@@ -6876,7 +12569,7 @@ Bases: `AbstractDarwinSymbol`, `Generic[DarwinSymbolT_co]`
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
 
-```
+````
 class XPCObject(AbstractDarwinSymbol, Generic[DarwinSymbolT_co]):
     @readonly
     def _client(self) -> "DarwinClient[DarwinSymbolT_co]": ...
@@ -6889,13 +12582,33 @@ class XPCObject(AbstractDarwinSymbol, Generic[DarwinSymbolT_co]):
         return self._client.symbol(value)
 
     async def peek(self, count: int, offset: int = 0) -> bytes:
+        """Read `count` bytes of the object's memory, starting at `offset`.
+
+        ```python
+        d = p.xpc.create_xpc_dictionary()
+        d.peek(8)
+        ```
+        """
         return await self._sym.peek(count, offset)
 
     async def poke(self, buf: bytes, offset: int = 0) -> Any:
+        """Write `buf` into the object's memory, starting at `offset`.
+
+        ```python
+        d = p.xpc.create_xpc_dictionary()
+        d.poke(d.peek(8))  # write the first 8 bytes back, unchanged
+        ```
+        """
         return await self._sym.poke(buf, offset)
 
     async def peek_str(self, encoding="utf-8") -> str:
-        """peek string at given address"""
+        """peek string at given address
+
+        ```python
+        d = p.xpc.create_xpc_dictionary()
+        d.peek_str(encoding="latin-1")
+        ```
+        """
         return await self._sym.peek_str(encoding=encoding)
 
     @property
@@ -6907,17 +12620,84 @@ class XPCObject(AbstractDarwinSymbol, Generic[DarwinSymbolT_co]):
         return self._client._endianness
 
     async def get_dl_info(self) -> Dl_info:
+        """Return the dladdr() info (image and nearest symbol) of the object's address."""
         return await self._sym.get_dl_info()
 
     async def type(self) -> int:
+        """Return the object's XPC type (`xpc_get_type`), comparable with the `_xpc_type_*` symbols.
+
+        ```python
+        d = p.xpc.create_xpc_dictionary()
+        d.type() == p.symbols._xpc_type_dictionary  # True
+        ```
+        """
         return await self._client.symbols.xpc_get_type(self)
 
     async def release(self) -> None:
         """
         See https://developer.apple.com/documentation/xpc/xpc_release(_:)?language=objc
+
+        ```python
+        d = p.xpc.create_xpc_dictionary()
+        d.release()
+        ```
         """
         await self._client.symbols.xpc_release(self)
+````
+
+#### peek
+
 ```
+peek(count: int, offset: int = 0) -> bytes
+```
+
+Read `count` bytes of the object's memory, starting at `offset`.
+
+```
+d = p.xpc.create_xpc_dictionary()
+d.peek(8)
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def peek(self, count: int, offset: int = 0) -> bytes:
+    """Read `count` bytes of the object's memory, starting at `offset`.
+
+    ```python
+    d = p.xpc.create_xpc_dictionary()
+    d.peek(8)
+    ```
+    """
+    return await self._sym.peek(count, offset)
+````
+
+#### poke
+
+```
+poke(buf: bytes, offset: int = 0) -> Any
+```
+
+Write `buf` into the object's memory, starting at `offset`.
+
+```
+d = p.xpc.create_xpc_dictionary()
+d.poke(d.peek(8))  # write the first 8 bytes back, unchanged
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def poke(self, buf: bytes, offset: int = 0) -> Any:
+    """Write `buf` into the object's memory, starting at `offset`.
+
+    ```python
+    d = p.xpc.create_xpc_dictionary()
+    d.poke(d.peek(8))  # write the first 8 bytes back, unchanged
+    ```
+    """
+    return await self._sym.poke(buf, offset)
+````
 
 #### peek_str
 
@@ -6927,13 +12707,67 @@ peek_str(encoding='utf-8') -> str
 
 peek string at given address
 
+```
+d = p.xpc.create_xpc_dictionary()
+d.peek_str(encoding="latin-1")
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def peek_str(self, encoding="utf-8") -> str:
+    """peek string at given address
+
+    ```python
+    d = p.xpc.create_xpc_dictionary()
+    d.peek_str(encoding="latin-1")
+    ```
+    """
+    return await self._sym.peek_str(encoding=encoding)
+````
+
+#### get_dl_info
+
+```
+get_dl_info() -> Dl_info
+```
+
+Return the dladdr() info (image and nearest symbol) of the object's address.
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
 
 ```
-async def peek_str(self, encoding="utf-8") -> str:
-    """peek string at given address"""
-    return await self._sym.peek_str(encoding=encoding)
+async def get_dl_info(self) -> Dl_info:
+    """Return the dladdr() info (image and nearest symbol) of the object's address."""
+    return await self._sym.get_dl_info()
 ```
+
+#### type
+
+```
+type() -> int
+```
+
+Return the object's XPC type (`xpc_get_type`), comparable with the `_xpc_type_*` symbols.
+
+```
+d = p.xpc.create_xpc_dictionary()
+d.type() == p.symbols._xpc_type_dictionary  # True
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def type(self) -> int:
+    """Return the object's XPC type (`xpc_get_type`), comparable with the `_xpc_type_*` symbols.
+
+    ```python
+    d = p.xpc.create_xpc_dictionary()
+    d.type() == p.symbols._xpc_type_dictionary  # True
+    ```
+    """
+    return await self._client.symbols.xpc_get_type(self)
+````
 
 #### release
 
@@ -6943,15 +12777,25 @@ release() -> None
 
 See https://developer.apple.com/documentation/xpc/xpc_release(\_:)?language=objc
 
+```
+d = p.xpc.create_xpc_dictionary()
+d.release()
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
 
-```
+````
 async def release(self) -> None:
     """
     See https://developer.apple.com/documentation/xpc/xpc_release(_:)?language=objc
+
+    ```python
+    d = p.xpc.create_xpc_dictionary()
+    d.release()
+    ```
     """
     await self._client.symbols.xpc_release(self)
-```
+````
 
 ### XPCArray
 
@@ -6959,14 +12803,20 @@ Bases: `XPCObject[DarwinSymbolT_co]`
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
 
-```
+````
 class XPCArray(XPCObject[DarwinSymbolT_co]):
     async def set_data(self, buf: bytes, index: int = XPC_ARRAY_APPEND) -> None:
         """
         See https://developer.apple.com/documentation/xpc/1505937-xpc_array_set_data?language=objc
+
+        ```python
+        array = p.xpc.create_xpc_array()
+        array.set_data(b"hello")  # appended; pass an index to replace an existing element
+        p.xpc.decode_xpc_object_using_cf_serialization(array)  # [b'hello']
+        ```
         """
         await self._client.symbols.xpc_array_set_data(self, index, buf, len(buf))
-```
+````
 
 #### set_data
 
@@ -6976,15 +12826,780 @@ set_data(buf: bytes, index: int = XPC_ARRAY_APPEND) -> None
 
 See https://developer.apple.com/documentation/xpc/1505937-xpc_array_set_data?language=objc
 
+```
+array = p.xpc.create_xpc_array()
+array.set_data(b"hello")  # appended; pass an index to replace an existing element
+p.xpc.decode_xpc_object_using_cf_serialization(array)  # [b'hello']
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
 
-```
+````
 async def set_data(self, buf: bytes, index: int = XPC_ARRAY_APPEND) -> None:
     """
     See https://developer.apple.com/documentation/xpc/1505937-xpc_array_set_data?language=objc
+
+    ```python
+    array = p.xpc.create_xpc_array()
+    array.set_data(b"hello")  # appended; pass an index to replace an existing element
+    p.xpc.decode_xpc_object_using_cf_serialization(array)  # [b'hello']
+    ```
     """
     await self._client.symbols.xpc_array_set_data(self, index, buf, len(buf))
+````
+
+### XPCDictionary
+
+Bases: `XPCObject[DarwinSymbolT_co]`
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+class XPCDictionary(XPCObject[DarwinSymbolT_co]):
+    async def set_string(self, key: str, value: str) -> None:
+        """Set `key` to a string.
+
+        ```python
+        d = p.xpc.create_xpc_dictionary()
+        d.set_string("name", "value")
+        d.get_string("name")  # 'value'
+        ```
+        """
+        await self._client.symbols.xpc_dictionary_set_string(self, key, value)
+
+    async def set_int64(self, key: str, value: int) -> None:
+        """Set `key` to a signed 64-bit integer.
+
+        ```python
+        d = p.xpc.create_xpc_dictionary()
+        d.set_int64("delta", -5)
+        d.get_int64("delta")  # -5
+        ```
+        """
+        await self._client.symbols.xpc_dictionary_set_int64(self, key, value)
+
+    async def set_uint64(self, key: str, value: int) -> None:
+        """Set `key` to an unsigned 64-bit integer.
+
+        ```python
+        d = p.xpc.create_xpc_dictionary()
+        d.set_uint64("count", 5)
+        d.get_uint64("count")  # 5
+        ```
+        """
+        await self._client.symbols.xpc_dictionary_set_uint64(self, key, value)
+
+    async def set_bool(self, key: str, value: bool) -> None:
+        """Set `key` to a boolean.
+
+        ```python
+        d = p.xpc.create_xpc_dictionary()
+        d.set_bool("enabled", True)
+        d.get_bool("enabled")  # True
+        ```
+        """
+        await self._client.symbols.xpc_dictionary_set_bool(self, key, value)
+
+    async def set_data(self, key: str, value: bytes) -> None:
+        """Set `key` to a data (bytes) value.
+
+        ```python
+        d = p.xpc.create_xpc_dictionary()
+        d.set_data("blob", b"hello")
+        d.get_data("blob")  # b'hello'
+        ```
+        """
+        await self._client.symbols.xpc_dictionary_set_data(self, key, value, len(value))
+
+    async def set_fd(self, key: str, value: int) -> None:
+        """Set `key` to a duplicate of `value`, a file descriptor of the server process.
+
+        ```python
+        fd = p.symbols.open("/etc/hosts", O_RDONLY)
+        d = p.xpc.create_xpc_dictionary()
+        d.set_fd("file", fd)
+        ```
+        """
+        await self._client.symbols.xpc_dictionary_set_fd(self, key, value)
+
+    async def set_uuid(self, key: str, value: UUID) -> None:
+        """Set `key` to a UUID.
+
+        ```python
+        from uuid import UUID
+        d = p.xpc.create_xpc_dictionary()
+        d.set_uuid("id", UUID("12345678-1234-5678-1234-567812345678"))
+        ```
+        """
+        await self._client.symbols.xpc_dictionary_set_uuid(self, key, value.bytes)
+
+    async def set_dictionary(self, key: str, value: int) -> None:
+        """Set `key` to another XPC dictionary."""
+        await self._client.symbols.xpc_dictionary_set_dictionary(self, key, value)
+
+    async def set_object(self, obj: XPCObject) -> None:
+        """Call `xpc_dictionary_set_object` with `obj`."""
+        await self._client.symbols.xpc_dictionary_set_object(self, obj)
+
+    async def set_value(self, key: str, obj: XPCObject) -> None:
+        """Set `key` to any XPC object (`xpc_dictionary_set_value`), e.g. another dictionary or an array.
+
+        ```python
+        d = p.xpc.create_xpc_dictionary()
+        sub = p.xpc.create_xpc_dictionary()
+        sub.set_string("k", "v")
+        d.set_value("sub", sub)
+        p.xpc.decode_xpc_object_using_cf_serialization(d.get_value("sub"))  # {'k': 'v'}
+        ```
+        """
+        await self._client.symbols.xpc_dictionary_set_value(self, key, obj)
+
+    async def get_string(self, key: str) -> str:
+        """Return the string stored under `key`.
+
+        ```python
+        d = p.xpc.create_xpc_dictionary()
+        d.set_string("name", "value")
+        d.get_string("name")  # 'value'
+        ```
+        """
+        return await (await self._client.symbols.xpc_dictionary_get_string(self, key)).peek_str()
+
+    async def get_int64(self, key: str) -> int:
+        """Return the signed 64-bit integer stored under `key`.
+
+        ```python
+        d = p.xpc.create_xpc_dictionary()
+        d.set_int64("delta", -5)
+        d.get_int64("delta")  # -5
+        ```
+        """
+        return (await self._client.symbols.xpc_dictionary_get_int64(self, key)).c_int64
+
+    async def get_uint64(self, key: str) -> int:
+        """Return the unsigned 64-bit integer stored under `key`.
+
+        ```python
+        d = p.xpc.create_xpc_dictionary()
+        d.set_uint64("count", 5)
+        d.get_uint64("count")  # 5
+        ```
+        """
+        return (await self._client.symbols.xpc_dictionary_get_uint64(self, key)).c_uint64
+
+    async def get_bool(self, key: str) -> bool:
+        """Return the boolean stored under `key`.
+
+        ```python
+        d = p.xpc.create_xpc_dictionary()
+        d.set_bool("enabled", True)
+        d.get_bool("enabled")  # True
+        ```
+        """
+        return (await self._client.symbols.xpc_dictionary_get_bool(self, key)).c_bool
+
+    async def get_data(self, key: str) -> bytes:
+        """Return the data (bytes) stored under `key`.
+
+        ```python
+        d = p.xpc.create_xpc_dictionary()
+        d.set_data("blob", b"hello")
+        d.get_data("blob")  # b'hello'
+        ```
+        """
+        async with self._client.safe_malloc(8) as p_length:
+            return await (await self._client.symbols.xpc_dictionary_get_data(self, key, p_length)).peek(
+                await p_length.getindex(0)
+            )
+
+    async def get_fd(self, key: str) -> int:
+        """Return a file descriptor for the one stored under `key`."""
+        return await self._client.symbols.xpc_dictionary_get_fd(self, key)
+
+    async def get_uuid(self, key: str) -> str:
+        """Return the UUID stored under `key`: its raw bytes, read as a string (up to the first NUL byte).
+
+        ```python
+        from uuid import UUID
+        d = p.xpc.create_xpc_dictionary()
+        d.set_uuid("id", UUID("12345678-1234-5678-1234-567812345678"))
+        d.get_uuid("id")
+        ```
+        """
+        return await (await self._client.symbols.xpc_dictionary_get_uuid(self, key)).peek_str()
+
+    async def get_dictionary(self, key: str) -> "XPCDictionary":
+        """Return the dictionary stored under `key`.
+
+        ```python
+        d = p.xpc.create_xpc_dictionary()
+        sub = p.xpc.create_xpc_dictionary()
+        sub.set_string("k", "v")
+        d.set_value("sub", sub)
+        d.get_dictionary("sub").get_string("k")  # 'v'
+        ```
+        """
+        return XPCDictionary(await self._client.symbols.xpc_dictionary_get_dictionary(self, key), self._client)
+
+    async def get_object(self, key: str) -> XPCObject:
+        """Call `xpc_dictionary_get_object` for `key`."""
+        return XPCObject(await self._client.symbols.xpc_dictionary_get_object(self, key), self._client)
+
+    async def get_value(self, key: str) -> XPCObject:
+        """Return the XPC object stored under `key` (`xpc_dictionary_get_value`). It equals 0 if there is no such key.
+
+        ```python
+        d = p.xpc.create_xpc_dictionary()
+        d.set_string("name", "value")
+        d.get_value("name") != 0  # True
+        d.get_value("missing") == 0  # True
+        ```
+        """
+        return XPCObject(await self._client.symbols.xpc_dictionary_get_value(self, key), self._client)
+````
+
+#### set_string
+
 ```
+set_string(key: str, value: str) -> None
+```
+
+Set `key` to a string.
+
+```
+d = p.xpc.create_xpc_dictionary()
+d.set_string("name", "value")
+d.get_string("name")  # 'value'
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def set_string(self, key: str, value: str) -> None:
+    """Set `key` to a string.
+
+    ```python
+    d = p.xpc.create_xpc_dictionary()
+    d.set_string("name", "value")
+    d.get_string("name")  # 'value'
+    ```
+    """
+    await self._client.symbols.xpc_dictionary_set_string(self, key, value)
+````
+
+#### set_int64
+
+```
+set_int64(key: str, value: int) -> None
+```
+
+Set `key` to a signed 64-bit integer.
+
+```
+d = p.xpc.create_xpc_dictionary()
+d.set_int64("delta", -5)
+d.get_int64("delta")  # -5
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def set_int64(self, key: str, value: int) -> None:
+    """Set `key` to a signed 64-bit integer.
+
+    ```python
+    d = p.xpc.create_xpc_dictionary()
+    d.set_int64("delta", -5)
+    d.get_int64("delta")  # -5
+    ```
+    """
+    await self._client.symbols.xpc_dictionary_set_int64(self, key, value)
+````
+
+#### set_uint64
+
+```
+set_uint64(key: str, value: int) -> None
+```
+
+Set `key` to an unsigned 64-bit integer.
+
+```
+d = p.xpc.create_xpc_dictionary()
+d.set_uint64("count", 5)
+d.get_uint64("count")  # 5
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def set_uint64(self, key: str, value: int) -> None:
+    """Set `key` to an unsigned 64-bit integer.
+
+    ```python
+    d = p.xpc.create_xpc_dictionary()
+    d.set_uint64("count", 5)
+    d.get_uint64("count")  # 5
+    ```
+    """
+    await self._client.symbols.xpc_dictionary_set_uint64(self, key, value)
+````
+
+#### set_bool
+
+```
+set_bool(key: str, value: bool) -> None
+```
+
+Set `key` to a boolean.
+
+```
+d = p.xpc.create_xpc_dictionary()
+d.set_bool("enabled", True)
+d.get_bool("enabled")  # True
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def set_bool(self, key: str, value: bool) -> None:
+    """Set `key` to a boolean.
+
+    ```python
+    d = p.xpc.create_xpc_dictionary()
+    d.set_bool("enabled", True)
+    d.get_bool("enabled")  # True
+    ```
+    """
+    await self._client.symbols.xpc_dictionary_set_bool(self, key, value)
+````
+
+#### set_data
+
+```
+set_data(key: str, value: bytes) -> None
+```
+
+Set `key` to a data (bytes) value.
+
+```
+d = p.xpc.create_xpc_dictionary()
+d.set_data("blob", b"hello")
+d.get_data("blob")  # b'hello'
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def set_data(self, key: str, value: bytes) -> None:
+    """Set `key` to a data (bytes) value.
+
+    ```python
+    d = p.xpc.create_xpc_dictionary()
+    d.set_data("blob", b"hello")
+    d.get_data("blob")  # b'hello'
+    ```
+    """
+    await self._client.symbols.xpc_dictionary_set_data(self, key, value, len(value))
+````
+
+#### set_fd
+
+```
+set_fd(key: str, value: int) -> None
+```
+
+Set `key` to a duplicate of `value`, a file descriptor of the server process.
+
+```
+fd = p.symbols.open("/etc/hosts", O_RDONLY)
+d = p.xpc.create_xpc_dictionary()
+d.set_fd("file", fd)
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def set_fd(self, key: str, value: int) -> None:
+    """Set `key` to a duplicate of `value`, a file descriptor of the server process.
+
+    ```python
+    fd = p.symbols.open("/etc/hosts", O_RDONLY)
+    d = p.xpc.create_xpc_dictionary()
+    d.set_fd("file", fd)
+    ```
+    """
+    await self._client.symbols.xpc_dictionary_set_fd(self, key, value)
+````
+
+#### set_uuid
+
+```
+set_uuid(key: str, value: UUID) -> None
+```
+
+Set `key` to a UUID.
+
+```
+from uuid import UUID
+d = p.xpc.create_xpc_dictionary()
+d.set_uuid("id", UUID("12345678-1234-5678-1234-567812345678"))
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def set_uuid(self, key: str, value: UUID) -> None:
+    """Set `key` to a UUID.
+
+    ```python
+    from uuid import UUID
+    d = p.xpc.create_xpc_dictionary()
+    d.set_uuid("id", UUID("12345678-1234-5678-1234-567812345678"))
+    ```
+    """
+    await self._client.symbols.xpc_dictionary_set_uuid(self, key, value.bytes)
+````
+
+#### set_dictionary
+
+```
+set_dictionary(key: str, value: int) -> None
+```
+
+Set `key` to another XPC dictionary.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+```
+async def set_dictionary(self, key: str, value: int) -> None:
+    """Set `key` to another XPC dictionary."""
+    await self._client.symbols.xpc_dictionary_set_dictionary(self, key, value)
+```
+
+#### set_object
+
+```
+set_object(obj: XPCObject) -> None
+```
+
+Call `xpc_dictionary_set_object` with `obj`.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+```
+async def set_object(self, obj: XPCObject) -> None:
+    """Call `xpc_dictionary_set_object` with `obj`."""
+    await self._client.symbols.xpc_dictionary_set_object(self, obj)
+```
+
+#### set_value
+
+```
+set_value(key: str, obj: XPCObject) -> None
+```
+
+Set `key` to any XPC object (`xpc_dictionary_set_value`), e.g. another dictionary or an array.
+
+```
+d = p.xpc.create_xpc_dictionary()
+sub = p.xpc.create_xpc_dictionary()
+sub.set_string("k", "v")
+d.set_value("sub", sub)
+p.xpc.decode_xpc_object_using_cf_serialization(d.get_value("sub"))  # {'k': 'v'}
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def set_value(self, key: str, obj: XPCObject) -> None:
+    """Set `key` to any XPC object (`xpc_dictionary_set_value`), e.g. another dictionary or an array.
+
+    ```python
+    d = p.xpc.create_xpc_dictionary()
+    sub = p.xpc.create_xpc_dictionary()
+    sub.set_string("k", "v")
+    d.set_value("sub", sub)
+    p.xpc.decode_xpc_object_using_cf_serialization(d.get_value("sub"))  # {'k': 'v'}
+    ```
+    """
+    await self._client.symbols.xpc_dictionary_set_value(self, key, obj)
+````
+
+#### get_string
+
+```
+get_string(key: str) -> str
+```
+
+Return the string stored under `key`.
+
+```
+d = p.xpc.create_xpc_dictionary()
+d.set_string("name", "value")
+d.get_string("name")  # 'value'
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def get_string(self, key: str) -> str:
+    """Return the string stored under `key`.
+
+    ```python
+    d = p.xpc.create_xpc_dictionary()
+    d.set_string("name", "value")
+    d.get_string("name")  # 'value'
+    ```
+    """
+    return await (await self._client.symbols.xpc_dictionary_get_string(self, key)).peek_str()
+````
+
+#### get_int64
+
+```
+get_int64(key: str) -> int
+```
+
+Return the signed 64-bit integer stored under `key`.
+
+```
+d = p.xpc.create_xpc_dictionary()
+d.set_int64("delta", -5)
+d.get_int64("delta")  # -5
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def get_int64(self, key: str) -> int:
+    """Return the signed 64-bit integer stored under `key`.
+
+    ```python
+    d = p.xpc.create_xpc_dictionary()
+    d.set_int64("delta", -5)
+    d.get_int64("delta")  # -5
+    ```
+    """
+    return (await self._client.symbols.xpc_dictionary_get_int64(self, key)).c_int64
+````
+
+#### get_uint64
+
+```
+get_uint64(key: str) -> int
+```
+
+Return the unsigned 64-bit integer stored under `key`.
+
+```
+d = p.xpc.create_xpc_dictionary()
+d.set_uint64("count", 5)
+d.get_uint64("count")  # 5
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def get_uint64(self, key: str) -> int:
+    """Return the unsigned 64-bit integer stored under `key`.
+
+    ```python
+    d = p.xpc.create_xpc_dictionary()
+    d.set_uint64("count", 5)
+    d.get_uint64("count")  # 5
+    ```
+    """
+    return (await self._client.symbols.xpc_dictionary_get_uint64(self, key)).c_uint64
+````
+
+#### get_bool
+
+```
+get_bool(key: str) -> bool
+```
+
+Return the boolean stored under `key`.
+
+```
+d = p.xpc.create_xpc_dictionary()
+d.set_bool("enabled", True)
+d.get_bool("enabled")  # True
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def get_bool(self, key: str) -> bool:
+    """Return the boolean stored under `key`.
+
+    ```python
+    d = p.xpc.create_xpc_dictionary()
+    d.set_bool("enabled", True)
+    d.get_bool("enabled")  # True
+    ```
+    """
+    return (await self._client.symbols.xpc_dictionary_get_bool(self, key)).c_bool
+````
+
+#### get_data
+
+```
+get_data(key: str) -> bytes
+```
+
+Return the data (bytes) stored under `key`.
+
+```
+d = p.xpc.create_xpc_dictionary()
+d.set_data("blob", b"hello")
+d.get_data("blob")  # b'hello'
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def get_data(self, key: str) -> bytes:
+    """Return the data (bytes) stored under `key`.
+
+    ```python
+    d = p.xpc.create_xpc_dictionary()
+    d.set_data("blob", b"hello")
+    d.get_data("blob")  # b'hello'
+    ```
+    """
+    async with self._client.safe_malloc(8) as p_length:
+        return await (await self._client.symbols.xpc_dictionary_get_data(self, key, p_length)).peek(
+            await p_length.getindex(0)
+        )
+````
+
+#### get_fd
+
+```
+get_fd(key: str) -> int
+```
+
+Return a file descriptor for the one stored under `key`.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+```
+async def get_fd(self, key: str) -> int:
+    """Return a file descriptor for the one stored under `key`."""
+    return await self._client.symbols.xpc_dictionary_get_fd(self, key)
+```
+
+#### get_uuid
+
+```
+get_uuid(key: str) -> str
+```
+
+Return the UUID stored under `key`: its raw bytes, read as a string (up to the first NUL byte).
+
+```
+from uuid import UUID
+d = p.xpc.create_xpc_dictionary()
+d.set_uuid("id", UUID("12345678-1234-5678-1234-567812345678"))
+d.get_uuid("id")
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def get_uuid(self, key: str) -> str:
+    """Return the UUID stored under `key`: its raw bytes, read as a string (up to the first NUL byte).
+
+    ```python
+    from uuid import UUID
+    d = p.xpc.create_xpc_dictionary()
+    d.set_uuid("id", UUID("12345678-1234-5678-1234-567812345678"))
+    d.get_uuid("id")
+    ```
+    """
+    return await (await self._client.symbols.xpc_dictionary_get_uuid(self, key)).peek_str()
+````
+
+#### get_dictionary
+
+```
+get_dictionary(key: str) -> XPCDictionary
+```
+
+Return the dictionary stored under `key`.
+
+```
+d = p.xpc.create_xpc_dictionary()
+sub = p.xpc.create_xpc_dictionary()
+sub.set_string("k", "v")
+d.set_value("sub", sub)
+d.get_dictionary("sub").get_string("k")  # 'v'
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def get_dictionary(self, key: str) -> "XPCDictionary":
+    """Return the dictionary stored under `key`.
+
+    ```python
+    d = p.xpc.create_xpc_dictionary()
+    sub = p.xpc.create_xpc_dictionary()
+    sub.set_string("k", "v")
+    d.set_value("sub", sub)
+    d.get_dictionary("sub").get_string("k")  # 'v'
+    ```
+    """
+    return XPCDictionary(await self._client.symbols.xpc_dictionary_get_dictionary(self, key), self._client)
+````
+
+#### get_object
+
+```
+get_object(key: str) -> XPCObject
+```
+
+Call `xpc_dictionary_get_object` for `key`.
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+```
+async def get_object(self, key: str) -> XPCObject:
+    """Call `xpc_dictionary_get_object` for `key`."""
+    return XPCObject(await self._client.symbols.xpc_dictionary_get_object(self, key), self._client)
+```
+
+#### get_value
+
+```
+get_value(key: str) -> XPCObject
+```
+
+Return the XPC object stored under `key` (`xpc_dictionary_get_value`). It equals 0 if there is no such key.
+
+```
+d = p.xpc.create_xpc_dictionary()
+d.set_string("name", "value")
+d.get_value("name") != 0  # True
+d.get_value("missing") == 0  # True
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def get_value(self, key: str) -> XPCObject:
+    """Return the XPC object stored under `key` (`xpc_dictionary_get_value`). It equals 0 if there is no such key.
+
+    ```python
+    d = p.xpc.create_xpc_dictionary()
+    d.set_string("name", "value")
+    d.get_value("name") != 0  # True
+    d.get_value("missing") == 0  # True
+    ```
+    """
+    return XPCObject(await self._client.symbols.xpc_dictionary_get_value(self, key), self._client)
+````
 
 ### Xpc
 
@@ -6992,7 +13607,7 @@ Bases: `ClientBound['DarwinClient[DarwinSymbolT_co]']`, `Generic[DarwinSymbolT_c
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
 
-```
+````
 class Xpc(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
     def __init__(self, client: "DarwinClient[DarwinSymbolT_co]") -> None:
         """
@@ -7003,17 +13618,45 @@ class Xpc(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
         self._service_cache: dict[str, DarwinSymbolT_co] = {}
 
     async def sharedScheduler(self) -> DarwinSymbolT_co:
+        """Return the shared `_DASScheduler` object of the DuetActivityScheduler framework.
+
+        ```python
+        scheduler = p.xpc.sharedScheduler()
+        ```
+        """
         return await (await self._client.symbols.objc_getClass("_DASScheduler")).objc_call("sharedScheduler")
 
     async def create_xpc_dictionary(self) -> XPCDictionary:
+        """Create an empty XPC dictionary on the target.
+
+        ```python
+        d = p.xpc.create_xpc_dictionary()
+        d.set_string("name", "value")
+        p.xpc.decode_xpc_object_using_cf_serialization(d)  # {'name': 'value'}
+        ```
+        """
         return XPCDictionary(await self._client.symbols.xpc_dictionary_create(0, 0, 0), self._client)
 
     async def create_xpc_array(self) -> XPCArray:
+        """Create an empty XPC array on the target.
+
+        ```python
+        array = p.xpc.create_xpc_array()
+        array.set_data(b"hello")
+        ```
+        """
         return XPCArray(await self._client.symbols.xpc_array_create_empty(), self._client)
 
     async def send_xpc_dictionary(self, service_name: str, message: XPCDictionary) -> XPCDictionary:
         """
         Send a native XPC dictionary to a XPC service synchronously and return result.
+
+        ```python
+        message = p.xpc.create_xpc_dictionary()
+        message.set_uint64("mDNSResponderStateDump", 1)
+        reply = p.xpc.send_xpc_dictionary("com.apple.mDNSResponder.log_utility", message)
+        reply.get_uint64("DaemonReplyStatusToClient")
+        ```
 
         :param service_name: mach service name
         :param message: xpc message to send
@@ -7026,6 +13669,10 @@ class Xpc(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
     ) -> CfSerializable:
         """
         Send a CFObject serialized over an XPC object to a XPC service synchronously and return reply.
+
+        ```python
+        p.xpc.send_message_using_cf_serialization("com.apple.example.service", {"Command": "Status"})
+        ```
 
         :param service_name: mach service name
         :param message: xpc message to send
@@ -7048,6 +13695,10 @@ class Xpc(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
         """
         Send a native XPC object serialized over a CFObject to a XPC service synchronously and return reply.
 
+        ```python
+        p.xpc.send_object_using_cf_serialization("com.apple.example.service", {"Command": "Status"})
+        ```
+
         :param service_name: mach service name
         :param message: xpc message to send
         :return: received response
@@ -7063,41 +13714,89 @@ class Xpc(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
     async def decode_xpc_object_using_cf_serialization(self, address: int) -> CfSerializable:
         """
         Convert XPC object to python object using CF serialization.
+
+        ```python
+        d = p.xpc.create_xpc_dictionary()
+        d.set_int64("Delay", 5)
+        p.xpc.decode_xpc_object_using_cf_serialization(d)  # {'Delay': 5}
+        ```
         """
         return await (await self._client.symbols._CFXPCCreateCFObjectFromXPCObject(address)).py()
 
     async def encode_xpc_object_using_cf_serialization(self, obj: CfSerializable) -> DarwinSymbolT_co:
         """
         Convert python object to XPC object using CF conversion.
+
+        ```python
+        obj = p.xpc.encode_xpc_object_using_cf_serialization({"Delay": 5, "Priority": "Utility"})
+        p.xpc.decode_xpc_object_using_cf_serialization(obj)  # {'Delay': 5, 'Priority': 'Utility'}
+        ```
         """
         return await self._client.symbols._CFXPCCreateXPCObjectFromCFObject(await self._client.cf(obj))
 
     async def decode_xpc_message_using_cf_serialization(self, address: int) -> CfSerializable:
         """
         Convert a CFObject serialized over an XPCObject to python object
+
+        ```python
+        message = p.xpc.encode_xpc_message_using_cf_serialization({"Delay": 5})
+        p.xpc.decode_xpc_message_using_cf_serialization(message)  # {'Delay': 5}
+        ```
         """
         return await (await self._client.symbols._CFXPCCreateCFObjectFromXPCMessage(address)).py()
 
     async def encode_xpc_message_using_cf_serialization(self, obj: CfSerializable) -> DarwinSymbolT_co:
         """
         Convert python object to a CFObject serialized over an XPCObject
+
+        ```python
+        message = p.xpc.encode_xpc_message_using_cf_serialization({"Delay": 5})
+        p.xpc.decode_xpc_message_using_cf_serialization(message)  # {'Delay': 5}
+        ```
         """
         return await self._client.symbols._CFXPCCreateXPCMessageWithCFObject(await self._client.cf(obj))
 
     async def send_message_raw(self, service_name: str, message_raw: int) -> DarwinSymbolT_co:
-        """Send a RAW xpc object to given service_name and wait reply."""
+        """Send a RAW xpc object to given service_name and wait reply.
+
+        ```python
+        message = p.xpc.create_xpc_dictionary()
+        message.set_uint64("mDNSResponderStateDump", 1)
+        reply = p.xpc.send_message_raw("com.apple.mDNSResponder.log_utility", message)  # the reply's symbol
+        ```
+        """
         conn = await self._connect_to_mach_service(service_name)
         return await self._client.symbols.xpc_connection_send_message_with_reply_sync(conn, message_raw)
 
     async def force_run_activities(self, activities: list[str]) -> None:
+        """Ask the DuetActivityScheduler to run the given activities right away.
+
+        ```python
+        p.xpc.force_run_activities(["com.apple.example.activity"])
+        ```
+        """
         await (await type(self).sharedScheduler(self)).objc_call(
             "forceRunActivities:", await self._client.cf(activities)
         )
 
     async def loaded_activities(self) -> dict:
+        """Return root's `com.apple.xpc.activity2` preferences: the state of the XPC activities.
+
+        ```python
+        activities = p.xpc.loaded_activities()
+        activities["ActivityBaseDates"]  # {activity name: datetime, ...}
+        ```
+        """
         return await self._client.preferences.cf.get_dict("com.apple.xpc.activity2", "root")
 
     async def set_activity_base_date(self, name: str, date: datetime) -> None:
+        """Set the entry of the activity `name` in the `ActivityBaseDates` of the XPC activities preferences.
+
+        ```python
+        from datetime import datetime
+        p.xpc.set_activity_base_date("com.apple.example.activity", datetime(2024, 1, 1))
+        ```
+        """
         activity_base_dates = (await type(self).loaded_activities(self))["ActivityBaseDates"]
         activity_base_dates[name] = date
         await self._client.preferences.cf.set(
@@ -7114,7 +13813,88 @@ class Xpc(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_c
             self._service_cache[service_name] = conn
 
         return self._service_cache[service_name]
+````
+
+#### sharedScheduler
+
 ```
+sharedScheduler() -> DarwinSymbolT_co
+```
+
+Return the shared `_DASScheduler` object of the DuetActivityScheduler framework.
+
+```
+scheduler = p.xpc.sharedScheduler()
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def sharedScheduler(self) -> DarwinSymbolT_co:
+    """Return the shared `_DASScheduler` object of the DuetActivityScheduler framework.
+
+    ```python
+    scheduler = p.xpc.sharedScheduler()
+    ```
+    """
+    return await (await self._client.symbols.objc_getClass("_DASScheduler")).objc_call("sharedScheduler")
+````
+
+#### create_xpc_dictionary
+
+```
+create_xpc_dictionary() -> XPCDictionary
+```
+
+Create an empty XPC dictionary on the target.
+
+```
+d = p.xpc.create_xpc_dictionary()
+d.set_string("name", "value")
+p.xpc.decode_xpc_object_using_cf_serialization(d)  # {'name': 'value'}
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def create_xpc_dictionary(self) -> XPCDictionary:
+    """Create an empty XPC dictionary on the target.
+
+    ```python
+    d = p.xpc.create_xpc_dictionary()
+    d.set_string("name", "value")
+    p.xpc.decode_xpc_object_using_cf_serialization(d)  # {'name': 'value'}
+    ```
+    """
+    return XPCDictionary(await self._client.symbols.xpc_dictionary_create(0, 0, 0), self._client)
+````
+
+#### create_xpc_array
+
+```
+create_xpc_array() -> XPCArray
+```
+
+Create an empty XPC array on the target.
+
+```
+array = p.xpc.create_xpc_array()
+array.set_data(b"hello")
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def create_xpc_array(self) -> XPCArray:
+    """Create an empty XPC array on the target.
+
+    ```python
+    array = p.xpc.create_xpc_array()
+    array.set_data(b"hello")
+    ```
+    """
+    return XPCArray(await self._client.symbols.xpc_array_create_empty(), self._client)
+````
 
 #### send_xpc_dictionary
 
@@ -7123,6 +13903,13 @@ send_xpc_dictionary(service_name: str, message: XPCDictionary) -> XPCDictionary
 ```
 
 Send a native XPC dictionary to a XPC service synchronously and return result.
+
+```
+message = p.xpc.create_xpc_dictionary()
+message.set_uint64("mDNSResponderStateDump", 1)
+reply = p.xpc.send_xpc_dictionary("com.apple.mDNSResponder.log_utility", message)
+reply.get_uint64("DaemonReplyStatusToClient")
+```
 
 Parameters:
 
@@ -7139,17 +13926,24 @@ Returns:
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
 
-```
+````
 async def send_xpc_dictionary(self, service_name: str, message: XPCDictionary) -> XPCDictionary:
     """
     Send a native XPC dictionary to a XPC service synchronously and return result.
+
+    ```python
+    message = p.xpc.create_xpc_dictionary()
+    message.set_uint64("mDNSResponderStateDump", 1)
+    reply = p.xpc.send_xpc_dictionary("com.apple.mDNSResponder.log_utility", message)
+    reply.get_uint64("DaemonReplyStatusToClient")
+    ```
 
     :param service_name: mach service name
     :param message: xpc message to send
     :return: received response
     """
     return XPCDictionary(await self.send_message_raw(service_name, message), self._client)
-```
+````
 
 #### send_message_using_cf_serialization
 
@@ -7158,6 +13952,10 @@ send_message_using_cf_serialization(service_name: str, message: CfSerializable, 
 ```
 
 Send a CFObject serialized over an XPC object to a XPC service synchronously and return reply.
+
+```
+p.xpc.send_message_using_cf_serialization("com.apple.example.service", {"Command": "Status"})
+```
 
 Parameters:
 
@@ -7175,12 +13973,16 @@ Returns:
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
 
-```
+````
 async def send_message_using_cf_serialization(
     self, service_name: str, message: CfSerializable, decode_cf: bool = True
 ) -> CfSerializable:
     """
     Send a CFObject serialized over an XPC object to a XPC service synchronously and return reply.
+
+    ```python
+    p.xpc.send_message_using_cf_serialization("com.apple.example.service", {"Command": "Status"})
+    ```
 
     :param service_name: mach service name
     :param message: xpc message to send
@@ -7198,7 +14000,7 @@ async def send_message_using_cf_serialization(
         if decode_cf
         else await self.decode_xpc_object_using_cf_serialization(response)
     )
-```
+````
 
 #### send_object_using_cf_serialization
 
@@ -7207,6 +14009,10 @@ send_object_using_cf_serialization(service_name: str, message: CfSerializable) -
 ```
 
 Send a native XPC object serialized over a CFObject to a XPC service synchronously and return reply.
+
+```
+p.xpc.send_object_using_cf_serialization("com.apple.example.service", {"Command": "Status"})
+```
 
 Parameters:
 
@@ -7223,10 +14029,14 @@ Returns:
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
 
-```
+````
 async def send_object_using_cf_serialization(self, service_name: str, message: CfSerializable) -> CfSerializable:
     """
     Send a native XPC object serialized over a CFObject to a XPC service synchronously and return reply.
+
+    ```python
+    p.xpc.send_object_using_cf_serialization("com.apple.example.service", {"Command": "Status"})
+    ```
 
     :param service_name: mach service name
     :param message: xpc message to send
@@ -7239,7 +14049,7 @@ async def send_object_using_cf_serialization(self, service_name: str, message: C
     if response == 0:
         raise RpcXpcSerializationError()
     return await self.decode_xpc_object_using_cf_serialization(response)
-```
+````
 
 #### decode_xpc_object_using_cf_serialization
 
@@ -7249,15 +14059,27 @@ decode_xpc_object_using_cf_serialization(address: int) -> CfSerializable
 
 Convert XPC object to python object using CF serialization.
 
+```
+d = p.xpc.create_xpc_dictionary()
+d.set_int64("Delay", 5)
+p.xpc.decode_xpc_object_using_cf_serialization(d)  # {'Delay': 5}
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
 
-```
+````
 async def decode_xpc_object_using_cf_serialization(self, address: int) -> CfSerializable:
     """
     Convert XPC object to python object using CF serialization.
+
+    ```python
+    d = p.xpc.create_xpc_dictionary()
+    d.set_int64("Delay", 5)
+    p.xpc.decode_xpc_object_using_cf_serialization(d)  # {'Delay': 5}
+    ```
     """
     return await (await self._client.symbols._CFXPCCreateCFObjectFromXPCObject(address)).py()
-```
+````
 
 #### encode_xpc_object_using_cf_serialization
 
@@ -7267,15 +14089,25 @@ encode_xpc_object_using_cf_serialization(obj: CfSerializable) -> DarwinSymbolT_c
 
 Convert python object to XPC object using CF conversion.
 
+```
+obj = p.xpc.encode_xpc_object_using_cf_serialization({"Delay": 5, "Priority": "Utility"})
+p.xpc.decode_xpc_object_using_cf_serialization(obj)  # {'Delay': 5, 'Priority': 'Utility'}
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
 
-```
+````
 async def encode_xpc_object_using_cf_serialization(self, obj: CfSerializable) -> DarwinSymbolT_co:
     """
     Convert python object to XPC object using CF conversion.
+
+    ```python
+    obj = p.xpc.encode_xpc_object_using_cf_serialization({"Delay": 5, "Priority": "Utility"})
+    p.xpc.decode_xpc_object_using_cf_serialization(obj)  # {'Delay': 5, 'Priority': 'Utility'}
+    ```
     """
     return await self._client.symbols._CFXPCCreateXPCObjectFromCFObject(await self._client.cf(obj))
-```
+````
 
 #### decode_xpc_message_using_cf_serialization
 
@@ -7285,15 +14117,25 @@ decode_xpc_message_using_cf_serialization(address: int) -> CfSerializable
 
 Convert a CFObject serialized over an XPCObject to python object
 
+```
+message = p.xpc.encode_xpc_message_using_cf_serialization({"Delay": 5})
+p.xpc.decode_xpc_message_using_cf_serialization(message)  # {'Delay': 5}
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
 
-```
+````
 async def decode_xpc_message_using_cf_serialization(self, address: int) -> CfSerializable:
     """
     Convert a CFObject serialized over an XPCObject to python object
+
+    ```python
+    message = p.xpc.encode_xpc_message_using_cf_serialization({"Delay": 5})
+    p.xpc.decode_xpc_message_using_cf_serialization(message)  # {'Delay': 5}
+    ```
     """
     return await (await self._client.symbols._CFXPCCreateCFObjectFromXPCMessage(address)).py()
-```
+````
 
 #### encode_xpc_message_using_cf_serialization
 
@@ -7303,15 +14145,25 @@ encode_xpc_message_using_cf_serialization(obj: CfSerializable) -> DarwinSymbolT_
 
 Convert python object to a CFObject serialized over an XPCObject
 
+```
+message = p.xpc.encode_xpc_message_using_cf_serialization({"Delay": 5})
+p.xpc.decode_xpc_message_using_cf_serialization(message)  # {'Delay': 5}
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
 
-```
+````
 async def encode_xpc_message_using_cf_serialization(self, obj: CfSerializable) -> DarwinSymbolT_co:
     """
     Convert python object to a CFObject serialized over an XPCObject
+
+    ```python
+    message = p.xpc.encode_xpc_message_using_cf_serialization({"Delay": 5})
+    p.xpc.decode_xpc_message_using_cf_serialization(message)  # {'Delay': 5}
+    ```
     """
     return await self._client.symbols._CFXPCCreateXPCMessageWithCFObject(await self._client.cf(obj))
-```
+````
 
 #### send_message_raw
 
@@ -7321,14 +14173,112 @@ send_message_raw(service_name: str, message_raw: int) -> DarwinSymbolT_co
 
 Send a RAW xpc object to given service_name and wait reply.
 
+```
+message = p.xpc.create_xpc_dictionary()
+message.set_uint64("mDNSResponderStateDump", 1)
+reply = p.xpc.send_message_raw("com.apple.mDNSResponder.log_utility", message)  # the reply's symbol
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
 
-```
+````
 async def send_message_raw(self, service_name: str, message_raw: int) -> DarwinSymbolT_co:
-    """Send a RAW xpc object to given service_name and wait reply."""
+    """Send a RAW xpc object to given service_name and wait reply.
+
+    ```python
+    message = p.xpc.create_xpc_dictionary()
+    message.set_uint64("mDNSResponderStateDump", 1)
+    reply = p.xpc.send_message_raw("com.apple.mDNSResponder.log_utility", message)  # the reply's symbol
+    ```
+    """
     conn = await self._connect_to_mach_service(service_name)
     return await self._client.symbols.xpc_connection_send_message_with_reply_sync(conn, message_raw)
+````
+
+#### force_run_activities
+
 ```
+force_run_activities(activities: list[str]) -> None
+```
+
+Ask the DuetActivityScheduler to run the given activities right away.
+
+```
+p.xpc.force_run_activities(["com.apple.example.activity"])
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def force_run_activities(self, activities: list[str]) -> None:
+    """Ask the DuetActivityScheduler to run the given activities right away.
+
+    ```python
+    p.xpc.force_run_activities(["com.apple.example.activity"])
+    ```
+    """
+    await (await type(self).sharedScheduler(self)).objc_call(
+        "forceRunActivities:", await self._client.cf(activities)
+    )
+````
+
+#### loaded_activities
+
+```
+loaded_activities() -> dict
+```
+
+Return root's `com.apple.xpc.activity2` preferences: the state of the XPC activities.
+
+```
+activities = p.xpc.loaded_activities()
+activities["ActivityBaseDates"]  # {activity name: datetime, ...}
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def loaded_activities(self) -> dict:
+    """Return root's `com.apple.xpc.activity2` preferences: the state of the XPC activities.
+
+    ```python
+    activities = p.xpc.loaded_activities()
+    activities["ActivityBaseDates"]  # {activity name: datetime, ...}
+    ```
+    """
+    return await self._client.preferences.cf.get_dict("com.apple.xpc.activity2", "root")
+````
+
+#### set_activity_base_date
+
+```
+set_activity_base_date(name: str, date: datetime) -> None
+```
+
+Set the entry of the activity `name` in the `ActivityBaseDates` of the XPC activities preferences.
+
+```
+from datetime import datetime
+p.xpc.set_activity_base_date("com.apple.example.activity", datetime(2024, 1, 1))
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/xpc.py`
+
+````
+async def set_activity_base_date(self, name: str, date: datetime) -> None:
+    """Set the entry of the activity `name` in the `ActivityBaseDates` of the XPC activities preferences.
+
+    ```python
+    from datetime import datetime
+    p.xpc.set_activity_base_date("com.apple.example.activity", datetime(2024, 1, 1))
+    ```
+    """
+    activity_base_dates = (await type(self).loaded_activities(self))["ActivityBaseDates"]
+    activity_base_dates[name] = date
+    await self._client.preferences.cf.set(
+        "ActivityBaseDates", activity_base_dates, "com.apple.xpc.activity2", "root"
+    )
+````
 
 ## Objective-C
 
@@ -7340,7 +14290,7 @@ Bases: `Generic[DarwinSymbolT_co]`
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/objective_c/objc.py`
 
-```
+````
 @dataclass
 class Method(Generic[DarwinSymbolT_co]):
     name: str
@@ -7356,6 +14306,14 @@ class Method(Generic[DarwinSymbolT_co]):
     def from_data(data: dict, client: "DarwinClient[DarwinSymbolT]") -> "Method[DarwinSymbolT]":
         """
         Create Method object from raw data.
+
+        ```python
+        from rpcclient.clients.darwin.objective_c.objc import Method
+        description = p.showclass(p.symbols.objc_getClass("NSNull"))
+        method = Method.from_data(description["methods"][0], p)
+        method.name, method.is_class, method.return_type, method.args_types
+        ```
+
         :param data: Data as loaded from get_objectivec_symbol_data.m.
         :param rpcclient.darwin.client.DarwinClient client: Darwin client.
         """
@@ -7371,12 +14329,32 @@ class Method(Generic[DarwinSymbolT_co]):
         )
 
     async def set_implementation(self, new_imp: int) -> None:
+        """Replace the method's implementation (method_setImplementation) with the function at `new_imp`.
+
+        The change applies to the whole server process. Keep the old `imp` to be able to restore it.
+
+        ```python
+        method = p.objc_get_class("NSString").get_method("isAbsolutePath")
+        original = method.imp
+        method.set_implementation(p.symbols.get_true)
+        p.cf("relative").objc_call("isAbsolutePath")  # <DarwinSymbol: 0x1>
+        method.set_implementation(original)
+        ```
+        """
         await self.client.symbols.method_setImplementation(self.address, new_imp)
         self.imp = self.client.symbol(new_imp)
 
     async def always_return(self, value: bool) -> None:
         """
         Patch the method to always return the given value.
+
+        ```python
+        method = p.objc_get_class("NSString").get_method("isAbsolutePath")
+        original = method.imp
+        method.always_return(True)
+        p.cf("relative").objc_call("isAbsolutePath")  # <DarwinSymbol: 0x1>
+        method.set_implementation(original)
+        ```
         """
         # Exported from rpcserver binary
         ret_val = await self.client.symbols["get_true" if value else "get_false"].resolve()
@@ -7390,7 +14368,7 @@ class Method(Generic[DarwinSymbolT_co]):
             name = self.name
         prefix = "+" if self.is_class else "-"
         return f"{prefix} {name}; // 0x{self.address:x} (returns: {self.return_type})\n"
-```
+````
 
 #### from_data
 
@@ -7399,6 +14377,13 @@ from_data(data: dict, client: DarwinClient[DarwinSymbolT]) -> Method[DarwinSymbo
 ```
 
 Create Method object from raw data.
+
+```
+from rpcclient.clients.darwin.objective_c.objc import Method
+description = p.showclass(p.symbols.objc_getClass("NSNull"))
+method = Method.from_data(description["methods"][0], p)
+method.name, method.is_class, method.return_type, method.args_types
+```
 
 Parameters:
 
@@ -7409,11 +14394,19 @@ Parameters:
 
 Source code in `src/rpcclient/rpcclient/clients/darwin/objective_c/objc.py`
 
-```
+````
 @staticmethod
 def from_data(data: dict, client: "DarwinClient[DarwinSymbolT]") -> "Method[DarwinSymbolT]":
     """
     Create Method object from raw data.
+
+    ```python
+    from rpcclient.clients.darwin.objective_c.objc import Method
+    description = p.showclass(p.symbols.objc_getClass("NSNull"))
+    method = Method.from_data(description["methods"][0], p)
+    method.name, method.is_class, method.return_type, method.args_types
+    ```
+
     :param data: Data as loaded from get_objectivec_symbol_data.m.
     :param rpcclient.darwin.client.DarwinClient client: Darwin client.
     """
@@ -7427,7 +14420,45 @@ def from_data(data: dict, client: "DarwinClient[DarwinSymbolT]") -> "Method[Darw
         is_class=data["is_class"],
         args_types=list(map(decode_type, data["args_types"])),
     )
+````
+
+#### set_implementation
+
 ```
+set_implementation(new_imp: int) -> None
+```
+
+Replace the method's implementation (method_setImplementation) with the function at `new_imp`.
+
+The change applies to the whole server process. Keep the old `imp` to be able to restore it.
+
+```
+method = p.objc_get_class("NSString").get_method("isAbsolutePath")
+original = method.imp
+method.set_implementation(p.symbols.get_true)
+p.cf("relative").objc_call("isAbsolutePath")  # <DarwinSymbol: 0x1>
+method.set_implementation(original)
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/objective_c/objc.py`
+
+````
+async def set_implementation(self, new_imp: int) -> None:
+    """Replace the method's implementation (method_setImplementation) with the function at `new_imp`.
+
+    The change applies to the whole server process. Keep the old `imp` to be able to restore it.
+
+    ```python
+    method = p.objc_get_class("NSString").get_method("isAbsolutePath")
+    original = method.imp
+    method.set_implementation(p.symbols.get_true)
+    p.cf("relative").objc_call("isAbsolutePath")  # <DarwinSymbol: 0x1>
+    method.set_implementation(original)
+    ```
+    """
+    await self.client.symbols.method_setImplementation(self.address, new_imp)
+    self.imp = self.client.symbol(new_imp)
+````
 
 #### always_return
 
@@ -7437,14 +14468,81 @@ always_return(value: bool) -> None
 
 Patch the method to always return the given value.
 
+```
+method = p.objc_get_class("NSString").get_method("isAbsolutePath")
+original = method.imp
+method.always_return(True)
+p.cf("relative").objc_call("isAbsolutePath")  # <DarwinSymbol: 0x1>
+method.set_implementation(original)
+```
+
 Source code in `src/rpcclient/rpcclient/clients/darwin/objective_c/objc.py`
 
-```
+````
 async def always_return(self, value: bool) -> None:
     """
     Patch the method to always return the given value.
+
+    ```python
+    method = p.objc_get_class("NSString").get_method("isAbsolutePath")
+    original = method.imp
+    method.always_return(True)
+    p.cf("relative").objc_call("isAbsolutePath")  # <DarwinSymbol: 0x1>
+    method.set_implementation(original)
+    ```
     """
     # Exported from rpcserver binary
     ret_val = await self.client.symbols["get_true" if value else "get_false"].resolve()
     await self.set_implementation(ret_val)
+````
+
+### convert_encoded_property_attributes
+
 ```
+convert_encoded_property_attributes(encoded) -> PropertyAttributes
+```
+
+Decode an Objective-C property attributes string (as property_getAttributes() returns it).
+
+```
+from rpcclient.clients.darwin.objective_c.objc import convert_encoded_property_attributes
+convert_encoded_property_attributes('T@"NSString",R,C,N,V_name')
+# PropertyAttributes(synthesize='_name', type_='NSString *', list=['readonly', 'copy', 'nonatomic'])
+```
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/objective_c/objc.py`
+
+````
+def convert_encoded_property_attributes(encoded) -> PropertyAttributes:
+    """Decode an Objective-C property attributes string (as property_getAttributes() returns it).
+
+    ```python
+    from rpcclient.clients.darwin.objective_c.objc import convert_encoded_property_attributes
+    convert_encoded_property_attributes('T@"NSString",R,C,N,V_name')
+    # PropertyAttributes(synthesize='_name', type_='NSString *', list=['readonly', 'copy', 'nonatomic'])
+    ```
+    """
+    conversions = {
+        "R": lambda x: "readonly",
+        "C": lambda x: "copy",
+        "&": lambda x: "strong",
+        "N": lambda x: "nonatomic",
+        "G": lambda x: "getter=" + x[1:],
+        "S": lambda x: "setter=" + x[1:],
+        "d": lambda x: "dynamic",
+        "W": lambda x: "weak",
+        "P": lambda x: "<garbage-collected>",
+        "t": lambda x: "encoding=" + x[1:],
+    }
+
+    type_, tail = decode_with_tail(encoded[1:])
+    attributes = []
+    synthesize = None
+    for attr in filter(None, tail.lstrip(",").split(",")):
+        if attr[0] in conversions:
+            attributes.append(conversions[attr[0]](attr))
+        elif attr[0] == "V":
+            synthesize = attr[1:]
+
+    return PropertyAttributes(type_=type_, synthesize=synthesize, list=attributes)
+````
