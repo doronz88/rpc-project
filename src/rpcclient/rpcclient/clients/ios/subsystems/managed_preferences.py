@@ -257,22 +257,32 @@ class ManagedRestrictions(_MCBase[DarwinSymbolT_co], Generic[DarwinSymbolT_co]):
     async def effective_bool(self, setting: str) -> bool:
         """``-[MCProfileConnection effectiveBoolValueForSetting:]`` (merged default + restrictions)
 
+        False for a setting that is off as well as for one that has no value at all; `effective_parameters`
+        tells them apart (it has no `value` then).
+
         ```python
         p.preferences.managed.restricted.effective_bool("allowCamera")  # True
+        p.preferences.managed.restricted.effective_bool("forceEncryptedBackup")  # False
         ```
         """
         connection = await self._shared_connection()
-        return bool(await connection.objc_call("effectiveBoolValueForSetting:", await self._client.cf(setting)))
+        # the selector returns a tri-state: 0 no value, 1 yes, 2 no
+        return await connection.objc_call("effectiveBoolValueForSetting:", await self._client.cf(setting)) == 1
 
     async def default_bool(self, setting: str) -> bool:
         """built-in default (``-[MCProfileConnection defaultBoolValueForSetting:]``)
 
+        False for a setting that defaults to off as well as for one that has no default; `default_parameters`
+        tells them apart (it has no `value` then).
+
         ```python
         p.preferences.managed.restricted.default_bool("allowCamera")  # True
+        p.preferences.managed.restricted.default_bool("forceEncryptedBackup")  # False
         ```
         """
         connection = await self._shared_connection()
-        return bool(await connection.objc_call("defaultBoolValueForSetting:", await self._client.cf(setting)))
+        # the selector returns a tri-state: 0 no value, 1 yes, 2 no
+        return await connection.objc_call("defaultBoolValueForSetting:", await self._client.cf(setting)) == 1
 
     async def effective_value(self, setting: str) -> CfSerializable:
         """``-[MCProfileConnection effectiveValueForSetting:]`` for non-boolean settings

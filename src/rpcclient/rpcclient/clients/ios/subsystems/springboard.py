@@ -17,12 +17,12 @@ class SpringBoard(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymb
 
     def __init__(self, client: "IosClient[DarwinSymbolT_co]") -> None:
         self._client = client
+        self._client.load_framework_lazy("SpringBoardServices")
 
     async def get_spring_board_server_port(self) -> int:
         """Return the SpringBoard server port.
 
         ```python
-        p.load_framework("SpringBoardServices")  # the subsystem does not load it
         p.springboard.get_spring_board_server_port()  # a mach port name, e.g. 0xf13
         ```
         """
@@ -34,7 +34,6 @@ class SpringBoard(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymb
         Raises RpcFailedLaunchingAppError when SpringBoard refuses to launch it.
 
         ```python
-        p.load_framework("SpringBoardServices")  # the subsystem does not load it
         p.springboard.launch_application("com.apple.Preferences")
         ```
         """
@@ -49,7 +48,6 @@ class SpringBoard(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymb
         """Return lockscreen and passcode status via SpringBoardServices.
 
         ```python
-        p.load_framework("SpringBoardServices")  # the subsystem does not load it
         status = p.springboard.get_screen_lock_status()  # e.g. ScreenLockStatus(lock=True, passcode=False)
         status.lock
         ```
@@ -65,7 +63,6 @@ class SpringBoard(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymb
         """Open a URL with the system handler, optionally unlocking.
 
         ```python
-        p.load_framework("SpringBoardServices")  # the subsystem does not load it
         p.springboard.open_sensitive_url_and_unlock("prefs:root=General")
         ```
         """
