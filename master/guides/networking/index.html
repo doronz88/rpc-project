@@ -708,6 +708,39 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#listening-on-the-target" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Listening on the target
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#udp" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        UDP
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#routes-neighbours-and-interface-counters-darwin" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Routes, neighbours and interface counters (Darwin)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#proxies-and-certificate-pinning-darwin" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1088,6 +1121,39 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#listening-on-the-target" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Listening on the target
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#udp" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        UDP
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#routes-neighbours-and-interface-counters-darwin" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Routes, neighbours and interface counters (Darwin)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#proxies-and-certificate-pinning-darwin" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1136,8 +1202,9 @@
 
 <h1 id="networking">Networking<a class="headerlink" href="#networking" title="Permanent link">&para;</a></h1>
 <p>The <code>network</code> subsystem (<code>p.network</code>) does networking from the target's side: it lists the target's interfaces,
-resolves host names with the target's resolver and opens TCP and Unix-domain connections from the target process.
-On Darwin clients it also reads and sets the system proxy and can remove certificate pinning. On iOS, <code>p.wifi</code>
+resolves host names with the target's resolver, opens TCP and Unix-domain connections from the target process,
+listens for them and sends UDP datagrams. On Darwin clients it also lists the routing and ARP tables and
+per-interface counters, reads and sets the system proxy and can remove certificate pinning. On iOS, <code>p.wifi</code>
 controls the Wi-Fi radio. The mDNSResponder cache has its own guide: <a href="../dns/">DNS cache</a>.</p>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
@@ -1157,24 +1224,31 @@ the name doesn't resolve. <code>addresses</code> holds IPv4 addresses as strings
 <a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="n">entry</span><span class="o">.</span><span class="n">addresses</span>
 <a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="n">p</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">gethostbyname</span><span class="p">(</span><span class="s2">"no-such-host.invalid"</span><span class="p">)</span>   <span class="c1"># None</span>
 </code></pre></div>
+<p><code>getaddrinfo(host, port=None, family=0, socktype=0)</code> is the IPv6-aware variant. It returns
+<code>Addrinfo(family, socktype, protocol, address)</code> tuples, where <code>address</code> is <code>(host, port)</code>, and <code>[]</code> if the name
+doesn't resolve:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">rpcclient.core.structs.consts</span><span class="w"> </span><span class="kn">import</span> <span class="n">SOCK_STREAM</span>
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="n">p</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">getaddrinfo</span><span class="p">(</span><span class="s2">"apple.com"</span><span class="p">,</span> <span class="mi">443</span><span class="p">,</span> <span class="n">socktype</span><span class="o">=</span><span class="n">SOCK_STREAM</span><span class="p">)</span>
+</code></pre></div>
 <h2 id="connecting-from-the-target">Connecting from the target<a class="headerlink" href="#connecting-from-the-target" title="Permanent link">&para;</a></h2>
 <p><code>tcp_connect(address, port)</code> makes the target connect to <code>address:port</code> and returns a <code>Socket</code>. The address must be
 an IPv4 or IPv6 literal (anything containing <code>:</code> is treated as IPv6), so resolve names first. <code>unix_connect(path)</code>
 does the same for a Unix-domain socket on the target. A <code>Socket</code> is an async context manager that closes the remote
 file descriptor on exit:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="k">async</span> <span class="k">with</span> <span class="k">await</span> <span class="n">p</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">tcp_connect</span><span class="p">(</span><span class="s2">"127.0.0.1"</span><span class="p">,</span> <span class="mi">8080</span><span class="p">)</span> <span class="k">as</span> <span class="n">sock</span><span class="p">:</span>
-<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>    <span class="k">await</span> <span class="n">sock</span><span class="o">.</span><span class="n">sendall</span><span class="p">(</span><span class="sa">b</span><span class="s2">"GET / HTTP/1.0</span><span class="se">\r\n\r\n</span><span class="s2">"</span><span class="p">)</span>
-<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>    <span class="nb">print</span><span class="p">(</span><span class="k">await</span> <span class="n">sock</span><span class="o">.</span><span class="n">recv</span><span class="p">(</span><span class="mi">1024</span><span class="p">))</span>
-<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>
-<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="k">async</span> <span class="k">with</span> <span class="k">await</span> <span class="n">p</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">unix_connect</span><span class="p">(</span><span class="s2">"/var/run/mDNSResponder"</span><span class="p">)</span> <span class="k">as</span> <span class="n">sock</span><span class="p">:</span>
-<a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>    <span class="o">...</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="k">async</span> <span class="k">with</span> <span class="k">await</span> <span class="n">p</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">tcp_connect</span><span class="p">(</span><span class="s2">"127.0.0.1"</span><span class="p">,</span> <span class="mi">8080</span><span class="p">)</span> <span class="k">as</span> <span class="n">sock</span><span class="p">:</span>
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>    <span class="k">await</span> <span class="n">sock</span><span class="o">.</span><span class="n">sendall</span><span class="p">(</span><span class="sa">b</span><span class="s2">"GET / HTTP/1.0</span><span class="se">\r\n\r\n</span><span class="s2">"</span><span class="p">)</span>
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>    <span class="nb">print</span><span class="p">(</span><span class="k">await</span> <span class="n">sock</span><span class="o">.</span><span class="n">recv</span><span class="p">(</span><span class="mi">1024</span><span class="p">))</span>
+<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>
+<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="k">async</span> <span class="k">with</span> <span class="k">await</span> <span class="n">p</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">unix_connect</span><span class="p">(</span><span class="s2">"/var/run/mDNSResponder"</span><span class="p">)</span> <span class="k">as</span> <span class="n">sock</span><span class="p">:</span>
+<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>    <span class="o">...</span>
 </code></pre></div>
 <p>Inside an <code>async with</code> block the console doesn't await for you, hence the explicit <code>await</code>s. Outside one, assign
 the socket and close it yourself:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="n">sock</span> <span class="o">=</span> <span class="n">p</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">tcp_connect</span><span class="p">(</span><span class="s2">"127.0.0.1"</span><span class="p">,</span> <span class="mi">8080</span><span class="p">)</span>
-<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="n">sock</span><span class="o">.</span><span class="n">sendall</span><span class="p">(</span><span class="sa">b</span><span class="s2">"ping"</span><span class="p">)</span>
-<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="n">sock</span><span class="o">.</span><span class="n">recvall</span><span class="p">(</span><span class="mi">4</span><span class="p">)</span>        <span class="c1"># block until exactly 4 bytes arrive</span>
-<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="n">sock</span><span class="o">.</span><span class="n">deallocate</span><span class="p">()</span>      <span class="c1"># close the fd</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="n">sock</span> <span class="o">=</span> <span class="n">p</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">tcp_connect</span><span class="p">(</span><span class="s2">"127.0.0.1"</span><span class="p">,</span> <span class="mi">8080</span><span class="p">)</span>
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="n">sock</span><span class="o">.</span><span class="n">sendall</span><span class="p">(</span><span class="sa">b</span><span class="s2">"ping"</span><span class="p">)</span>
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="n">sock</span><span class="o">.</span><span class="n">recvall</span><span class="p">(</span><span class="mi">4</span><span class="p">)</span>        <span class="c1"># block until exactly 4 bytes arrive</span>
+<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="n">sock</span><span class="o">.</span><span class="n">deallocate</span><span class="p">()</span>      <span class="c1"># close the fd</span>
 </code></pre></div>
 <p>A refused connection raises <code>RpcConnectionRefusedError</code>, and a missing Unix socket path raises
 <code>RpcFileNotFoundError</code>.</p>
@@ -1188,15 +1262,49 @@ the socket and close it yourself:</p>
   <code>RpcResourceTemporarilyUnavailableError</code>. <code>gettimeout()</code> returns the value last set.</li>
 <li><code>setblocking(flag)</code>, <code>getblocking()</code>, <code>setbufsize(size)</code> and <code>setsockopt(level, option_name, option_value)</code> wrap
   <code>fcntl()</code> and <code>setsockopt()</code>.</li>
-<li><code>fd</code> is the remote file descriptor.</li>
+<li>
+<p><code>fd</code> is the remote file descriptor.</p>
+</li>
+<li>
+<p><code>getsockname()</code> and <code>getpeername()</code> return the local and remote address: <code>(host, port)</code>, or the path of a Unix
+  socket. <code>getsockopt(level, option_name, size=4)</code> returns the raw option value, and <code>shutdown(how=SHUT_RDWR)</code>
+  shuts the connection down without closing the descriptor.</p>
+</li>
 </ul>
-<p>There are no helpers for UDP or for listening. <code>p.network.socket(family, socktype, proto)</code> creates a socket and
-returns its raw file descriptor, which you can drive with <code>bind()</code>, <code>listen()</code>, <code>sendto()</code> and so on through
-<code>p.symbols</code> (see <a href="../calling-native-functions/">Calling native functions</a>).</p>
+<p>For anything else, <code>p.network.socket(family, socktype, proto)</code> creates a socket and returns its raw file
+descriptor, which you can drive through <code>p.symbols</code> (see <a href="../calling-native-functions/">Calling native functions</a>).</p>
+<h2 id="listening-on-the-target">Listening on the target<a class="headerlink" href="#listening-on-the-target" title="Permanent link">&para;</a></h2>
+<p><code>tcp_listen(address, port, backlog=5)</code> binds and listens on the target (port <code>0</code> picks a free one, and
+<code>SO_REUSEADDR</code> is set); <code>unix_listen(path)</code> does the same on a Unix socket path. <code>accept()</code> blocks until a peer
+connects and returns the connection and the peer's address:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="k">async</span> <span class="k">with</span> <span class="k">await</span> <span class="n">p</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">tcp_listen</span><span class="p">(</span><span class="s2">"0.0.0.0"</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span> <span class="k">as</span> <span class="n">server</span><span class="p">:</span>
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>    <span class="n">_</span><span class="p">,</span> <span class="n">port</span> <span class="o">=</span> <span class="k">await</span> <span class="n">server</span><span class="o">.</span><span class="n">getsockname</span><span class="p">()</span>
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>    <span class="n">connection</span><span class="p">,</span> <span class="n">peer</span> <span class="o">=</span> <span class="k">await</span> <span class="n">server</span><span class="o">.</span><span class="n">accept</span><span class="p">()</span>
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>    <span class="k">async</span> <span class="k">with</span> <span class="n">connection</span><span class="p">:</span>
+<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>        <span class="nb">print</span><span class="p">(</span><span class="n">peer</span><span class="p">,</span> <span class="k">await</span> <span class="n">connection</span><span class="o">.</span><span class="n">recv</span><span class="p">(</span><span class="mi">1024</span><span class="p">))</span>
+</code></pre></div>
+<h2 id="udp">UDP<a class="headerlink" href="#udp" title="Permanent link">&para;</a></h2>
+<p><code>udp_socket(address=None, port=0)</code> creates a UDP socket, bound if an address is given. Pass an IPv6 literal to get
+an IPv6 socket. <code>sendto(buf, address, port)</code> sends a datagram and <code>recvfrom(size=1024)</code> returns
+<code>(data, (host, port))</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="k">async</span> <span class="k">with</span> <span class="k">await</span> <span class="n">p</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">udp_socket</span><span class="p">(</span><span class="s2">"0.0.0.0"</span><span class="p">,</span> <span class="mi">5353</span><span class="p">)</span> <span class="k">as</span> <span class="n">sock</span><span class="p">:</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>    <span class="n">data</span><span class="p">,</span> <span class="n">sender</span> <span class="o">=</span> <span class="k">await</span> <span class="n">sock</span><span class="o">.</span><span class="n">recvfrom</span><span class="p">()</span>
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>    <span class="k">await</span> <span class="n">sock</span><span class="o">.</span><span class="n">sendto</span><span class="p">(</span><span class="sa">b</span><span class="s2">"pong"</span><span class="p">,</span> <span class="o">*</span><span class="n">sender</span><span class="p">)</span>
+</code></pre></div>
+<h2 id="routes-neighbours-and-interface-counters-darwin">Routes, neighbours and interface counters (Darwin)<a class="headerlink" href="#routes-neighbours-and-interface-counters-darwin" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="n">p</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">routes</span><span class="p">()</span>             <span class="c1"># Route(destination, gateway, netmask, flags, interface), IPv4</span>
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="n">p</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">routes</span><span class="p">(</span><span class="n">AF_INET6</span><span class="p">)</span>     <span class="c1"># AF_INET6 from rpcclient.core.structs.consts</span>
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="n">p</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">default_gateway</span><span class="p">()</span>    <span class="c1"># '192.168.1.1', or None without a default route</span>
+<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="n">p</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">arp_table</span><span class="p">()</span>          <span class="c1"># Neighbor(address, mac, interface); mac is None while unresolved</span>
+<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="n">p</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">interface_stats</span><span class="p">()</span>    <span class="c1"># InterfaceStats(name, index, flags, mtu, ipackets, ierrors, opackets, ...)</span>
+</code></pre></div>
+<p>A route's <code>netmask</code> is <code>None</code> for a host route, and its <code>gateway</code> is an address, a MAC address, or <code>link#N</code> for
+a directly connected network. The kernel rounds the byte counters of <code>interface_stats()</code> for processes without
+the entitlement <code>netstat</code> has, so <code>ibytes</code>/<code>obytes</code> are approximate.</p>
 <h2 id="proxies-and-certificate-pinning-darwin">Proxies and certificate pinning (Darwin)<a class="headerlink" href="#proxies-and-certificate-pinning-darwin" title="Permanent link">&para;</a></h2>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="n">p</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">proxy_settings</span><span class="p">()</span>                    <span class="c1"># CFNetworkCopySystemProxySettings() as a dict</span>
-<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="n">p</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">set_http_proxy</span><span class="p">(</span><span class="s2">"192.168.1.10"</span><span class="p">,</span> <span class="mi">8080</span><span class="p">)</span>
-<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="n">p</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">remove_http_proxy</span><span class="p">()</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="n">p</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">proxy_settings</span><span class="p">()</span>                    <span class="c1"># CFNetworkCopySystemProxySettings() as a dict</span>
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="n">p</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">set_http_proxy</span><span class="p">(</span><span class="s2">"192.168.1.10"</span><span class="p">,</span> <span class="mi">8080</span><span class="p">)</span>
+<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="n">p</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">remove_http_proxy</span><span class="p">()</span>
 </code></pre></div>
 <p><code>set_http_proxy()</code> writes an HTTP and HTTPS proxy into the managed SystemConfiguration preferences and
 <code>remove_http_proxy()</code> removes it. Both then kill <code>configd</code> so the change takes effect.</p>
@@ -1207,23 +1315,23 @@ own, and <code>flush_dns()</code> restarts mDNSResponder.</p>
 <p>These change system state and generally need <code>rpcserver</code> to run as root.</p>
 <h2 id="wi-fi-ios">Wi-Fi (iOS)<a class="headerlink" href="#wi-fi-ios" title="Permanent link">&para;</a></h2>
 <p><code>p.wifi</code> turns Wi-Fi on and off, lists saved networks, and scans for and joins networks:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="n">p</span><span class="o">.</span><span class="n">wifi</span><span class="o">.</span><span class="n">is_on</span><span class="p">()</span>
-<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="n">p</span><span class="o">.</span><span class="n">wifi</span><span class="o">.</span><span class="n">turn_off</span><span class="p">()</span>
-<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="n">p</span><span class="o">.</span><span class="n">wifi</span><span class="o">.</span><span class="n">turn_on</span><span class="p">()</span>
-<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="n">p</span><span class="o">.</span><span class="n">wifi</span><span class="o">.</span><span class="n">interfaces</span><span class="p">()</span>                 <span class="c1"># e.g. ['en0']</span>
-<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>
-<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="k">for</span> <span class="n">network</span> <span class="ow">in</span> <span class="n">p</span><span class="o">.</span><span class="n">wifi</span><span class="o">.</span><span class="n">saved_networks</span><span class="p">():</span>
-<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a>    <span class="nb">print</span><span class="p">(</span><span class="n">network</span><span class="o">.</span><span class="n">ssid</span><span class="p">(),</span> <span class="n">network</span><span class="o">.</span><span class="n">bssid</span><span class="p">())</span>
-<a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a><span class="c1"># network.forget() removes a saved network</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="n">p</span><span class="o">.</span><span class="n">wifi</span><span class="o">.</span><span class="n">is_on</span><span class="p">()</span>
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="n">p</span><span class="o">.</span><span class="n">wifi</span><span class="o">.</span><span class="n">turn_off</span><span class="p">()</span>
+<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="n">p</span><span class="o">.</span><span class="n">wifi</span><span class="o">.</span><span class="n">turn_on</span><span class="p">()</span>
+<a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="n">p</span><span class="o">.</span><span class="n">wifi</span><span class="o">.</span><span class="n">interfaces</span><span class="p">()</span>                 <span class="c1"># e.g. ['en0']</span>
+<a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a>
+<a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a><span class="k">for</span> <span class="n">network</span> <span class="ow">in</span> <span class="n">p</span><span class="o">.</span><span class="n">wifi</span><span class="o">.</span><span class="n">saved_networks</span><span class="p">():</span>
+<a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a>    <span class="nb">print</span><span class="p">(</span><span class="n">network</span><span class="o">.</span><span class="n">ssid</span><span class="p">(),</span> <span class="n">network</span><span class="o">.</span><span class="n">bssid</span><span class="p">())</span>
+<a id="__codelineno-9-8" name="__codelineno-9-8" href="#__codelineno-9-8"></a><span class="c1"># network.forget() removes a saved network</span>
 </code></pre></div>
 <p>Scanning and joining go through an interface handle from <code>get_interface()</code>, which uses the first Wi-Fi interface
 unless you pass a name. The handle is closed when the <code>async with</code> block exits:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="k">async</span> <span class="k">with</span> <span class="k">await</span> <span class="n">p</span><span class="o">.</span><span class="n">wifi</span><span class="o">.</span><span class="n">get_interface</span><span class="p">()</span> <span class="k">as</span> <span class="n">iface</span><span class="p">:</span>
-<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>    <span class="n">networks</span> <span class="o">=</span> <span class="k">await</span> <span class="n">iface</span><span class="o">.</span><span class="n">scan</span><span class="p">()</span>
-<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>    <span class="k">for</span> <span class="n">n</span> <span class="ow">in</span> <span class="n">networks</span><span class="p">:</span>
-<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a>        <span class="nb">print</span><span class="p">(</span><span class="n">n</span><span class="o">.</span><span class="n">ssid</span><span class="p">,</span> <span class="n">n</span><span class="o">.</span><span class="n">bssid</span><span class="p">,</span> <span class="n">n</span><span class="o">.</span><span class="n">rssi</span><span class="p">,</span> <span class="n">n</span><span class="o">.</span><span class="n">channel</span><span class="p">)</span>
-<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a>    <span class="k">await</span> <span class="n">networks</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">connect</span><span class="p">(</span><span class="s2">"password"</span><span class="p">)</span>   <span class="c1"># omit the password for open networks</span>
-<a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a>    <span class="k">await</span> <span class="n">iface</span><span class="o">.</span><span class="n">disconnect</span><span class="p">()</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="k">async</span> <span class="k">with</span> <span class="k">await</span> <span class="n">p</span><span class="o">.</span><span class="n">wifi</span><span class="o">.</span><span class="n">get_interface</span><span class="p">()</span> <span class="k">as</span> <span class="n">iface</span><span class="p">:</span>
+<a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a>    <span class="n">networks</span> <span class="o">=</span> <span class="k">await</span> <span class="n">iface</span><span class="o">.</span><span class="n">scan</span><span class="p">()</span>
+<a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a>    <span class="k">for</span> <span class="n">n</span> <span class="ow">in</span> <span class="n">networks</span><span class="p">:</span>
+<a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a>        <span class="nb">print</span><span class="p">(</span><span class="n">n</span><span class="o">.</span><span class="n">ssid</span><span class="p">,</span> <span class="n">n</span><span class="o">.</span><span class="n">bssid</span><span class="p">,</span> <span class="n">n</span><span class="o">.</span><span class="n">rssi</span><span class="p">,</span> <span class="n">n</span><span class="o">.</span><span class="n">channel</span><span class="p">)</span>
+<a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a>    <span class="k">await</span> <span class="n">networks</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">connect</span><span class="p">(</span><span class="s2">"password"</span><span class="p">)</span>   <span class="c1"># omit the password for open networks</span>
+<a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a>    <span class="k">await</span> <span class="n">iface</span><span class="o">.</span><span class="n">disconnect</span><span class="p">()</span>
 </code></pre></div>
 <p>Scanned networks expose <code>ssid</code> (bytes), <code>bssid</code>, <code>rssi</code> and <code>channel</code> as plain properties, and the raw scan
 dictionary as <code>network</code>. On saved networks, <code>ssid()</code> and <code>bssid()</code> are methods, and <code>get_property(name)</code> reads any
