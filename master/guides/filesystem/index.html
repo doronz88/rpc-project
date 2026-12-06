@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.1">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
     
     
       
@@ -1326,9 +1326,13 @@ accepts a <code>RemotePath</code> wherever it takes a path.</p>
 <a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a><span class="n">p</span><span class="o">.</span><span class="n">fs</span><span class="o">.</span><span class="n">chflags</span><span class="p">(</span><span class="s1">'/tmp/locked.txt'</span><span class="p">,</span> <span class="n">UF_IMMUTABLE</span><span class="p">)</span>        <span class="c1"># remove() now fails with RpcPermissionError</span>
 <a id="__codelineno-14-4" name="__codelineno-14-4" href="#__codelineno-14-4"></a><span class="n">p</span><span class="o">.</span><span class="n">fs</span><span class="o">.</span><span class="n">chflags</span><span class="p">(</span><span class="s1">'/tmp/locked.txt'</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span>
 </code></pre></div>
+<p><code>entitlements()</code> returns the entitlements a binary or bundle is signed with, resolved on the target by
+Security.framework (<code>{}</code> if it has none):</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="n">p</span><span class="o">.</span><span class="n">fs</span><span class="o">.</span><span class="n">entitlements</span><span class="p">(</span><span class="s1">'/usr/libexec/trustd'</span><span class="p">)</span>             <span class="c1"># {'application-identifier': 'com.apple.trustd', ...}</span>
+</code></pre></div>
 <p><code>statfs()</code> describes the volume a path lives on:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="n">vfs</span> <span class="o">=</span> <span class="n">p</span><span class="o">.</span><span class="n">fs</span><span class="o">.</span><span class="n">statfs</span><span class="p">(</span><span class="s1">'/var/mobile'</span><span class="p">)</span>
-<a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a><span class="n">vfs</span><span class="o">.</span><span class="n">f_mntonname</span><span class="p">,</span> <span class="n">vfs</span><span class="o">.</span><span class="n">f_fstypename</span><span class="p">,</span> <span class="n">vfs</span><span class="o">.</span><span class="n">f_bavail</span> <span class="o">*</span> <span class="n">vfs</span><span class="o">.</span><span class="n">f_bsize</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="n">vfs</span> <span class="o">=</span> <span class="n">p</span><span class="o">.</span><span class="n">fs</span><span class="o">.</span><span class="n">statfs</span><span class="p">(</span><span class="s1">'/var/mobile'</span><span class="p">)</span>
+<a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a><span class="n">vfs</span><span class="o">.</span><span class="n">f_mntonname</span><span class="p">,</span> <span class="n">vfs</span><span class="o">.</span><span class="n">f_fstypename</span><span class="p">,</span> <span class="n">vfs</span><span class="o">.</span><span class="n">f_bavail</span> <span class="o">*</span> <span class="n">vfs</span><span class="o">.</span><span class="n">f_bsize</span>
 </code></pre></div>
 <p>See also: <a href="../../api/core/">Core API reference</a>, <a href="../../api/darwin/#filesystem">Darwin API reference</a>,
 <a href="../mounting-webdav/">Mounting in Finder (WebDAV)</a>.</p>

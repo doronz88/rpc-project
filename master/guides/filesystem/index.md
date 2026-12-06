@@ -157,6 +157,12 @@ p.fs.chflags('/tmp/locked.txt', UF_IMMUTABLE)        # remove() now fails with R
 p.fs.chflags('/tmp/locked.txt', 0)
 ```
 
+`entitlements()` returns the entitlements a binary or bundle is signed with, resolved on the target by Security.framework (`{}` if it has none):
+
+```
+p.fs.entitlements('/usr/libexec/trustd')             # {'application-identifier': 'com.apple.trustd', ...}
+```
+
 `statfs()` describes the volume a path lives on:
 
 ```

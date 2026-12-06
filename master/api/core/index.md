@@ -57,10 +57,6 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
         return Network(self)
 
     @subsystem
-    def lief(self) -> Lief[Self]:
-        return Lief(self)
-
-    @subsystem
     def sysctl(self) -> Sysctl[Self]:
         return Sysctl(self)
 
@@ -4431,21 +4427,6 @@ Source code in `src/rpcclient/rpcclient/exceptions.py`
 ```
 class MissingLibraryError(RpcClientException):
     """a required library could not be found"""
-
-    pass
-```
-
-### NoEntitlementsError
-
-Bases: `RpcClientException`
-
-binary contains no entitlements
-
-Source code in `src/rpcclient/rpcclient/exceptions.py`
-
-```
-class NoEntitlementsError(RpcClientException):
-    """binary contains no entitlements"""
 
     pass
 ```

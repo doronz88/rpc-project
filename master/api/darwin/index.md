@@ -65,6 +65,30 @@ class DarwinFs(Fs["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
                 await self._client.raise_errno_exception(f"statfs failed for: {path}")
             return await buf.parse(statfs64)
 
+    async def entitlements(self, path: str | PurePath) -> dict:
+        """Return the entitlements a binary or bundle is signed with ({} if it has none)."""
+        path = str(path)
+        symbols = self._client.symbols
+        url = await symbols.CFURLCreateFromFileSystemRepresentation(0, path, len(path.encode()), 0)
+        async with self._client.safe_calloc(16) as out:
+            try:
+                if status := (await symbols.SecStaticCodeCreateWithPath(url, 0, out)).c_int32:
+                    raise BadReturnValueError(f"SecStaticCodeCreateWithPath({path!r}) failed: {status}")
+                status = (
+                    await symbols.SecCodeCopySigningInformation(
+                        await out.getindex(0), kSecCSRequirementInformation, out + 8
+                    )
+                ).c_int32
+                if status:
+                    raise BadReturnValueError(f"SecCodeCopySigningInformation({path!r}) failed: {status}")
+                info = await out.getindex(1)
+                entitlements = await symbols.CFDictionaryGetValue(info, await self._client.cf("entitlements-dict"))
+                return await entitlements.py(dict) if entitlements else {}
+            finally:
+                for ref in (url, await out.getindex(0), await out.getindex(1)):
+                    if ref:
+                        await symbols.CFRelease(ref)
+
     async def chflags(self, path: str | PurePath, flags: int = 0) -> None:
         """Set BSD file flags on a remote path."""
         if (await self._client.symbols.chflags(path, flags)) != 0:
@@ -198,6 +222,42 @@ async def dictxattr(self, path: str | PurePath) -> dict[str, bytes]:
     for k in await self.listxattr(path):
         result[k] = await self.getxattr(path, k)
     return result
+```
+
+#### entitlements
+
+```
+entitlements(path: str | PurePath) -> dict
+```
+
+Return the entitlements a binary or bundle is signed with ({} if it has none).
+
+Source code in `src/rpcclient/rpcclient/clients/darwin/subsystems/fs.py`
+
+```
+async def entitlements(self, path: str | PurePath) -> dict:
+    """Return the entitlements a binary or bundle is signed with ({} if it has none)."""
+    path = str(path)
+    symbols = self._client.symbols
+    url = await symbols.CFURLCreateFromFileSystemRepresentation(0, path, len(path.encode()), 0)
+    async with self._client.safe_calloc(16) as out:
+        try:
+            if status := (await symbols.SecStaticCodeCreateWithPath(url, 0, out)).c_int32:
+                raise BadReturnValueError(f"SecStaticCodeCreateWithPath({path!r}) failed: {status}")
+            status = (
+                await symbols.SecCodeCopySigningInformation(
+                    await out.getindex(0), kSecCSRequirementInformation, out + 8
+                )
+            ).c_int32
+            if status:
+                raise BadReturnValueError(f"SecCodeCopySigningInformation({path!r}) failed: {status}")
+            info = await out.getindex(1)
+            entitlements = await symbols.CFDictionaryGetValue(info, await self._client.cf("entitlements-dict"))
+            return await entitlements.py(dict) if entitlements else {}
+        finally:
+            for ref in (url, await out.getindex(0), await out.getindex(1)):
+                if ref:
+                    await symbols.CFRelease(ref)
 ```
 
 #### chflags

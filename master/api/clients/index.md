@@ -145,10 +145,6 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
         return Hid(self)
 
     @subsystem
-    def lief(self) -> DarwinLief[DarwinSymbolT_co]:
-        return DarwinLief(self)
-
-    @subsystem
     def bluetooth(self) -> Bluetooth[DarwinSymbolT_co]:
         return Bluetooth(self)
 
