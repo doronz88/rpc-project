@@ -67,7 +67,8 @@ f.deallocate()
 ```
 
 `File` also provides `tell()`, `fdatasync()`, `flock(operation)` (with `LOCK_*` from
-`rpcclient.core.structs.consts`), `dup()` and `parse(struct)` to read and parse a `construct` struct.
+`rpcclient.core.structs.consts`), `dup()` and `parse(record)` to read and parse a fixed-size [bytestruct](https://github.com/doronz88/bytestruct)
+record class.
 
 ## Copying between your machine and the target
 

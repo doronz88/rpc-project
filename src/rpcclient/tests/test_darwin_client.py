@@ -15,7 +15,7 @@ async def test_modules(client: DarwinClient) -> None:
 async def test_uname(client: DarwinClient) -> None:
     uname = await client.uname()
     assert uname.sysname == "Darwin"
-    assert "machine" in uname
+    assert uname.machine
 
 
 async def test_get_class_list(client: DarwinClient) -> None:

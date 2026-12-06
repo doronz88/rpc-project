@@ -27,7 +27,6 @@ from typing import (
 )
 from typing_extensions import Buffer, Self, assert_never
 
-from construct import Container
 from google.protobuf.message import Message
 
 from rpcclient.clients.darwin.consts import BLOCK_IS_GLOBAL
@@ -270,10 +269,10 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
         return await self.get_progname()
 
     @abc.abstractmethod
-    async def get_uname(self) -> Container:
+    async def get_uname(self) -> Any:
         """get the utsname struct from remote"""
 
-    async def uname(self) -> Container:
+    async def uname(self) -> Any:
         """get the utsname struct from remote"""
         return await self.get_uname()
 
@@ -395,21 +394,21 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
 
     async def get_dummy_block(self) -> SymbolT_co:
         """Get an address for a stub block containing nothing"""
-        block_size = block_literal.sizeof()
-        desc_size = block_descriptor.sizeof()
+        block_size = block_literal.SIZE
+        desc_size = block_descriptor.SIZE
 
         descriptor = await self.symbols.malloc(desc_size)
-        await descriptor.poke(block_descriptor.build({"reserved": 0, "size": block_size}))
+        await descriptor.poke(block_descriptor(reserved=0, size=block_size).build())
 
         block = await self.symbols.malloc(block_size)
         await block.poke(
-            block_literal.build({
-                "isa": await self.symbols._NSConcreteGlobalBlock.resolve(),
-                "flags": BLOCK_IS_GLOBAL,
-                "reserved": 0,
-                "invoke": await self.symbols.getpid.resolve(),
-                "descriptor": descriptor,
-            }),
+            block_literal(
+                isa=await self.symbols._NSConcreteGlobalBlock.resolve(),
+                flags=BLOCK_IS_GLOBAL,
+                reserved=0,
+                invoke=await self.symbols.getpid.resolve(),
+                descriptor=descriptor,
+            ).build(),
         )
 
         return block

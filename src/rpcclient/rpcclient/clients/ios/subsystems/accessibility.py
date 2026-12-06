@@ -5,11 +5,10 @@ from enum import IntEnum, IntFlag
 from typing import TYPE_CHECKING, Any, Generic
 from typing_extensions import Self
 
-from construct import Container
-
 from rpcclient.clients.darwin._types import DarwinSymbolT_co
 from rpcclient.core._types import ClientBound
 from rpcclient.core.client import RemoteCallArg
+from rpcclient.core.structs.generic import Dl_info
 from rpcclient.core.symbol import AbstractSymbol
 from rpcclient.exceptions import (
     ElementNotFoundError,
@@ -157,7 +156,7 @@ class AXElement(AbstractSymbol, ClientBound["IosClient[DarwinSymbolT_co]"], Gene
     def endianness(self) -> str:
         return self._client._endianness
 
-    async def get_dl_info(self) -> Container:
+    async def get_dl_info(self) -> Dl_info:
         return await self._sym.get_dl_info()
 
     async def objc_call(

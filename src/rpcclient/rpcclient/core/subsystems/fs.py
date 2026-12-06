@@ -35,6 +35,7 @@ from rpcclient.core.structs.consts import (
     S_IFREG,
     SEEK_CUR,
 )
+from rpcclient.core.structs.generic import RecordT
 from rpcclient.exceptions import (
     ArgumentError,
     BadReturnValueError,
@@ -46,9 +47,6 @@ from rpcclient.utils import cached_async_method
 
 
 if TYPE_CHECKING:
-    from construct import Construct
-    from construct.core import ParsedType
-
     from rpcclient.core.symbol import Symbol
 
 
@@ -256,8 +254,9 @@ class File(Allocated[ClientT_co]):
     def __repr__(self):
         return f"<{self.__class__.__name__} FD:{self.fd}>"
 
-    async def parse(self, struct: "Construct[ParsedType, Any]") -> "ParsedType":
-        return struct.parse(await self.read(struct.sizeof()))
+    async def parse(self, struct: type[RecordT]) -> RecordT:
+        """Read a fixed-size record from the file."""
+        return struct.parse(await self.read(struct.SIZE))
 
 
 class RemotePath(PurePosixPath, ClientBound[ClientT_co]):

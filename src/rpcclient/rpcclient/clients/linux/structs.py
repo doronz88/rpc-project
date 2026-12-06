@@ -1,24 +1,28 @@
-from construct import Bytes, Computed, Int8ul, Int16ul, Int32ul, Int64ul, PaddedString, Padding, Struct
+from dataclasses import dataclass, field
+from typing import Annotated
+
+from bytestruct import BinaryStruct, Bytes, PaddedString, u8, u16, u32, u64
 
 
 _UTSNAME_LENGTH = 65
 _D_NAME_LENGTH = 256
 
-utsname = Struct(
-    "sysname" / PaddedString(_UTSNAME_LENGTH, "utf8"),
-    "nodename" / PaddedString(_UTSNAME_LENGTH, "utf8"),
-    "release" / PaddedString(_UTSNAME_LENGTH, "utf8"),
-    "version" / PaddedString(_UTSNAME_LENGTH, "utf8"),
-    "machine" / PaddedString(_UTSNAME_LENGTH, "utf8"),
-    "domainname" / PaddedString(_UTSNAME_LENGTH, "utf8"),
-)
 
-dirent = Struct(
-    "d_ino" / Int32ul,
-    Padding(4),
-    "d_off" / Int64ul,
-    "d_reclen" / Int16ul,
-    "d_type" / Int8ul,
-    "_d_name_bytes" / Bytes(_D_NAME_LENGTH),
-    "d_name" / Computed(lambda x: x._d_name_bytes.split(b"\x00", 1)[0].decode()),
-)
+@dataclass
+class utsname(BinaryStruct):
+    sysname: Annotated[str, PaddedString(_UTSNAME_LENGTH)]
+    nodename: Annotated[str, PaddedString(_UTSNAME_LENGTH)]
+    release: Annotated[str, PaddedString(_UTSNAME_LENGTH)]
+    version: Annotated[str, PaddedString(_UTSNAME_LENGTH)]
+    machine: Annotated[str, PaddedString(_UTSNAME_LENGTH)]
+    domainname: Annotated[str, PaddedString(_UTSNAME_LENGTH)]
+
+
+@dataclass
+class dirent(BinaryStruct):
+    d_ino: u32
+    _pad: Annotated[bytes, Bytes(4)] = field(default=bytes(4), init=False, repr=False)
+    d_off: u64
+    d_reclen: u16
+    d_type: u8
+    d_name: Annotated[str, PaddedString(_D_NAME_LENGTH)]

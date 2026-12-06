@@ -2,13 +2,12 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Generic
 from uuid import UUID
 
-from construct import Container
-
 from rpcclient.clients.darwin._types import DarwinSymbolT_co
 from rpcclient.clients.darwin.common import CfSerializable
 from rpcclient.clients.darwin.consts import XPC_ARRAY_APPEND
 from rpcclient.clients.darwin.symbol import AbstractDarwinSymbol
 from rpcclient.core._types import ClientBound
+from rpcclient.core.structs.generic import Dl_info
 from rpcclient.exceptions import BadReturnValueError, RpcXpcSerializationError
 from rpcclient.utils import readonly
 
@@ -46,7 +45,7 @@ class XPCObject(AbstractDarwinSymbol, Generic[DarwinSymbolT_co]):
     def endianness(self) -> str:
         return self._client._endianness
 
-    async def get_dl_info(self) -> Container:
+    async def get_dl_info(self) -> Dl_info:
         return await self._sym.get_dl_info()
 
     async def type(self) -> int:

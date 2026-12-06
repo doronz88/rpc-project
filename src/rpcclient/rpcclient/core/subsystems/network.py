@@ -1,4 +1,5 @@
 import socket as pysock
+import struct
 from collections import namedtuple
 from typing import TYPE_CHECKING
 
@@ -21,15 +22,7 @@ from rpcclient.core.structs.consts import (
     SOCK_STREAM,
     SOL_SOCKET,
 )
-from rpcclient.core.structs.generic import (
-    parse_hostent,
-    parse_ifaddrs,
-    sockaddr,
-    sockaddr_in,
-    sockaddr_in6,
-    sockaddr_un,
-    uint32_t,
-)
+from rpcclient.core.structs.generic import hostent, ifaddrs, sockaddr, sockaddr_in, sockaddr_in6, sockaddr_un
 from rpcclient.core.symbol import Symbol
 from rpcclient.exceptions import BadReturnValueError
 
@@ -124,13 +117,14 @@ class Socket(Allocated[ClientT_co]):
             await self._client.raise_errno_exception(f"setsockopt() failed: {await self._client.get_last_error()}")
 
     async def setbufsize(self, size: int) -> None:
-        await self.setsockopt(SOL_SOCKET, SO_SNDBUF, uint32_t.build(size))
-        await self.setsockopt(SOL_SOCKET, SO_RCVBUF, uint32_t.build(size))
+        await self.setsockopt(SOL_SOCKET, SO_SNDBUF, struct.pack("<I", size))
+        await self.setsockopt(SOL_SOCKET, SO_RCVBUF, struct.pack("<I", size))
 
     async def settimeout(self, seconds: int) -> None:
         self._timeout = seconds
-        await self.setsockopt(SOL_SOCKET, SO_RCVTIMEO, timeval.build({"tv_sec": seconds, "tv_usec": 0}))
-        await self.setsockopt(SOL_SOCKET, SO_SNDTIMEO, timeval.build({"tv_sec": seconds, "tv_usec": 0}))
+        timeout = timeval(tv_sec=seconds, tv_usec=0).build()
+        await self.setsockopt(SOL_SOCKET, SO_RCVTIMEO, timeout)
+        await self.setsockopt(SOL_SOCKET, SO_SNDTIMEO, timeout)
 
     async def gettimeout(self) -> int | None:
         return self._timeout
@@ -178,9 +172,9 @@ class Network(ClientBound[ClientT_co]):
         family = AF_INET6 if ":" in address else AF_INET
         sockfd = await self.socket(family=family, socktype=SOCK_STREAM, proto=0)
         if family == AF_INET:
-            servaddr = sockaddr_in.build({"sin_addr": pysock.inet_pton(family, address), "sin_port": port})
+            servaddr = sockaddr_in(sin_addr=pysock.inet_pton(family, address), sin_port=port).build()
         else:
-            servaddr = sockaddr_in6.build({"sin6_addr": pysock.inet_pton(family, address), "sin6_port": port})
+            servaddr = sockaddr_in6(sin6_addr=pysock.inet_pton(family, address), sin6_port=port).build()
         await self._client.set_errno(0)
         error = (await self._client.symbols.connect(sockfd, servaddr, len(servaddr))).c_int64
         if error == -1:
@@ -191,7 +185,7 @@ class Network(ClientBound[ClientT_co]):
     async def unix_connect(self, filename: str) -> Socket:
         """make target connect to given unix path and get socket object"""
         sockfd = await self.socket(family=AF_UNIX, socktype=SOCK_STREAM, proto=0)
-        servaddr = sockaddr_un.build({"sun_path": filename})
+        servaddr = sockaddr_un(sun_path=filename).build()
         await self._client.set_errno(0)
         error = (await self._client.symbols.connect(sockfd, servaddr, len(servaddr))).c_int64
         if error == -1:
@@ -206,22 +200,23 @@ class Network(ClientBound[ClientT_co]):
         result = await self._client.symbols.gethostbyname(name)
         if result == 0:
             return None
-        result = await parse_hostent(self._client, result)
-        p_aliases = result.h_aliases
+        result = await result.parse(hostent)
+        p_aliases = self._client.symbol(result.h_aliases)
 
         i = 0
         while alias := await p_aliases.getindex(i):
             aliases.append(await alias.peek_str())
             i += 1
 
-        addr_list = result.h_addr_list
+        addr_list = self._client.symbol(result.h_addr_list)
 
         i = 0
         while addr := await addr_list.getindex(i):
             addresses.append(pysock.inet_ntoa(await addr.peek(4)))
             i += 1
 
-        return Hostentry(name=result.h_name, aliases=aliases, addresses=addresses)
+        name = await self._client.symbol(result.h_name).peek_str()
+        return Hostentry(name=name, aliases=aliases, addresses=addresses)
 
     async def interfaces(self) -> list[Interface]:
         """get current interfaces"""
@@ -230,22 +225,22 @@ class Network(ClientBound[ClientT_co]):
             if (await self._client.symbols.getifaddrs(addresses)).c_int64 < 0:
                 await self._client.raise_errno_exception("getifaddrs failed")
 
-            current = await parse_ifaddrs(self._client, await addresses.getindex(0))
-
+            symbol = self._client.symbol
+            current = await addresses.getindex(0)
             while current:
-                family = (await current.ifa_addr.parse(sockaddr)).sa_family if current.ifa_addr else None
+                entry = await current.parse(ifaddrs)
+                family = (await symbol(entry.ifa_addr).parse(sockaddr)).sa_family if entry.ifa_addr else None
 
                 if family == AF_INET:
-                    address = pysock.inet_ntoa((await current.ifa_addr.parse(sockaddr_in)).sin_addr)
-                    netmask = pysock.inet_ntoa((await current.ifa_netmask.parse(sockaddr_in)).sin_addr)
+                    address = pysock.inet_ntoa((await symbol(entry.ifa_addr).parse(sockaddr_in)).sin_addr)
+                    netmask = pysock.inet_ntoa((await symbol(entry.ifa_netmask).parse(sockaddr_in)).sin_addr)
                     broadcast = None
-                    if current.ifa_dstaddr:
-                        broadcast = pysock.inet_ntoa((await current.ifa_dstaddr.parse(sockaddr_in)).sin_addr)
-                    results.append(
-                        Interface(name=current.ifa_name, address=address, netmask=netmask, broadcast=broadcast)
-                    )
+                    if entry.ifa_dstaddr:
+                        broadcast = pysock.inet_ntoa((await symbol(entry.ifa_dstaddr).parse(sockaddr_in)).sin_addr)
+                    name = await symbol(entry.ifa_name).peek_str()
+                    results.append(Interface(name=name, address=address, netmask=netmask, broadcast=broadcast))
 
-                current = current.ifa_next
+                current = symbol(entry.ifa_next)
 
             await self._client.symbols.freeifaddrs(await addresses.getindex(0))
         return results

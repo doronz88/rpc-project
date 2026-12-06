@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Generic
 
-from construct import Container
 from pygments import highlight
 from pygments.formatters import TerminalTrueColorFormatter
 from pygments.lexers import ObjectiveCLexer
@@ -15,6 +14,7 @@ from rpcclient.clients.darwin.objective_c.objc import Method
 from rpcclient.clients.darwin.objective_c.objective_c_class import BoundObjectiveCMethod, Class
 from rpcclient.clients.darwin.symbol import AbstractDarwinSymbol
 from rpcclient.core.client import RemoteCallArg
+from rpcclient.core.structs.generic import Dl_info
 from rpcclient.core.symbols_jar import SymbolsJar
 from rpcclient.exceptions import RpcClientException
 from rpcclient.utils import get_asyncio_loop, readonly, run_in_loop
@@ -101,7 +101,7 @@ class ObjectiveCSymbol(AbstractDarwinSymbol, Generic[DarwinSymbolT_co]):
     def endianness(self) -> str:
         return self._client._endianness
 
-    async def get_dl_info(self) -> Container:
+    async def get_dl_info(self) -> Dl_info:
         return await self._sym.get_dl_info()
 
     async def reload(self) -> None:

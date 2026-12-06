@@ -1,34 +1,31 @@
 from collections import UserList
-from typing import TYPE_CHECKING
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Annotated
 from typing_extensions import Self
 
-from construct import Hex, Int32ul, PaddedString, Struct
+from bytestruct import BinaryStruct, PaddedString, u32, u64
 
 from rpcclient.clients.darwin._types import DarwinClientT_co, DarwinSymbolT, DarwinSymbolT_co
 from rpcclient.core._types import ClientBound
-from rpcclient.core.structs.generic import SymbolFormatField
 
 
 if TYPE_CHECKING:
     from rpcclient.clients.darwin.client import DarwinClient
 
 
-magic_t = Struct("m0" / Hex(Int32ul), "m1" / PaddedString(12, "ascii"))
-
-
 SIZEOF_PAGE_DATA = 0x38
 
 
-def AutoreleasePoolPageData(client: "DarwinClient") -> Struct:
-    return Struct(
-        "magic" / magic_t,
-        "next" / SymbolFormatField(client),
-        "thread" / SymbolFormatField(client),
-        "parent" / SymbolFormatField(client),
-        "child" / SymbolFormatField(client),
-        "depth" / Hex(Int32ul),
-        "hiwat" / Hex(Int32ul),
-    )
+@dataclass
+class AutoreleasePoolPageData(BinaryStruct):
+    m0: u32
+    m1: Annotated[str, PaddedString(12)]
+    next: u64
+    thread: u64
+    parent: u64
+    child: u64
+    depth: u32
+    hiwat: u32
 
 
 class AutoreleasePool(UserList[DarwinSymbolT], ClientBound["DarwinClient[DarwinSymbolT]"]):
@@ -65,7 +62,7 @@ class AutoreleasePool(UserList[DarwinSymbolT], ClientBound["DarwinClient[DarwinS
         self.clear()
         await get_autorelease_pool_end(self._client)  # to solve autorelease pool bug
         page_sym = await find_page_for_address(self.address)
-        page = await page_sym.parse(AutoreleasePoolPageData(self._client))
+        page = await page_sym.parse(AutoreleasePoolPageData)
         next_address = self.address + 8
         while (await next_address.getindex(0)).c_int64 not in [
             0,
@@ -75,8 +72,9 @@ class AutoreleasePool(UserList[DarwinSymbolT], ClientBound["DarwinClient[DarwinS
             if next_address == page.next:
                 if page.child == 0:
                     break
-                next_address = page.child + SIZEOF_PAGE_DATA
-                page = AutoreleasePoolPageData(self._client).parse_stream(page.child)
+                child = self._client.symbol(page.child)
+                next_address = child + SIZEOF_PAGE_DATA
+                page = await child.parse(AutoreleasePoolPageData)
                 continue
             self.append(await next_address.getindex(0) & self._mask)
             next_address += 8
@@ -209,10 +207,10 @@ async def find_first_page(client: "DarwinClient[DarwinSymbolT_co]") -> DarwinSym
     :return: `DarwinSymbol` representing the end of the pool
     """
     page_sym = await find_hot_page(client)
-    page = await page_sym.parse(AutoreleasePoolPageData(client))
+    page = await page_sym.parse(AutoreleasePoolPageData)
     while page.parent != 0:
-        page_sym = page.parent
-        page = await page_sym.parse(AutoreleasePoolPageData(client))
+        page_sym = client.symbol(page.parent)
+        page = await page_sym.parse(AutoreleasePoolPageData)
     return page_sym
 
 
