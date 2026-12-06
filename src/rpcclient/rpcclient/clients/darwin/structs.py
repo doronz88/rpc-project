@@ -164,7 +164,7 @@ MFSNAMELEN = 15  # length of fs type name, not inc. nul
 MNAMELEN = 90  # length of buffer for returned name
 
 # when _DARWIN_FEATURE_64_BIT_INODE is NOT defined
-statfs64 = Struct(
+statfs32 = Struct(
     "f_otype" / Int16sl,  # type of file system (reserved: zero)
     "f_oflags" / Int16sl,  # copy of mount flags (reserved: zero)
     Padding(4),
@@ -194,7 +194,7 @@ MFSTYPENAMELEN = 16  # length of fs type name including null
 MNAMELEN = MAXPATHLEN
 
 # when _DARWIN_FEATURE_64_BIT_INODE is defined
-statfs32 = Struct(
+statfs64 = Struct(
     "f_bsize" / Int32ul,  # fundamental file system block size
     "f_iosize" / Int32sl,  # optimal transfer block size
     "f_blocks" / Int64ul,  # total data blocks in file system

@@ -1,6 +1,6 @@
 import tempfile
 from pathlib import Path
-from stat import S_IMODE
+from stat import S_IMODE, S_ISFIFO
 
 import pytest
 
@@ -8,7 +8,7 @@ from rpcclient.clients.darwin.client import DarwinClient
 from rpcclient.clients.darwin.consts import UF_IMMUTABLE
 from rpcclient.core.structs.consts import LOCK_EX, LOCK_NB, LOCK_UN
 from rpcclient.core.subsystems.fs import RemotePath
-from rpcclient.exceptions import BadReturnValueError, RpcFileNotFoundError, RpcPermissionError
+from rpcclient.exceptions import BadReturnValueError, RpcFileExistsError, RpcFileNotFoundError, RpcPermissionError
 from tests._types import SyncClient
 
 
@@ -256,9 +256,90 @@ async def test_chflags(client: DarwinClient, tmp_path: RemotePath[DarwinClient])
     await client.fs.remove(file)
 
 
+async def test_file_stat_and_truncate(client: SyncClient, tmp_path: RemotePath[SyncClient]) -> None:
+    file = tmp_path / "file"
+    await file.write_bytes(b"0123456789")
+    async with await file.open("r") as f:
+        assert (await f.stat()).st_ino == (await file.stat()).st_ino
+        assert (await f.stat()).st_size == 10
+    await client.fs.truncate(file, 5)
+    assert await file.read_bytes() == b"01234"
+    async with await client.fs.open(file, "rw") as f:
+        await f.write(b"abcdef")
+        await f.truncate(3)
+    assert await file.read_bytes() == b"abc"
+
+
+async def test_utime(client: SyncClient, tmp_path: RemotePath[SyncClient]) -> None:
+    file = tmp_path / "file"
+    await file.touch()
+    await client.fs.utime(file, 1000000000.5, 1200000000.25)
+    st = await file.stat()
+    assert (st.st_atime, st.st_mtime) == (1000000000.5, 1200000000.25)
+
+
+async def test_mkfifo(client: SyncClient, tmp_path: RemotePath[SyncClient]) -> None:
+    await client.fs.mkfifo(tmp_path / "fifo")
+    assert S_ISFIFO((await client.fs.stat(tmp_path / "fifo")).st_mode)
+
+
+async def test_du(client: SyncClient, tmp_path: RemotePath[SyncClient]) -> None:
+    empty = await client.fs.du(tmp_path)
+    await client.fs.mkdir(tmp_path / "sub")
+    await client.fs.write_file(tmp_path / "sub" / "file", b"x" * 0x100000)
+    assert await client.fs.du(tmp_path) - empty >= 0x100000
+    assert await client.fs.du(tmp_path / "sub" / "file") >= 0x100000
+
+
+async def test_remote_path_operations(client: SyncClient, tmp_path: RemotePath[SyncClient]) -> None:
+    file = tmp_path / "file"
+    assert await file.write_text("héllo") == 6
+    assert await file.read_text() == "héllo"
+    assert await file.is_file()
+    assert not await file.is_symlink()
+    renamed = await file.rename(tmp_path / "renamed")
+    assert not await file.exists()
+    await renamed.unlink()
+    assert not await renamed.exists()
+    await (tmp_path / "dir").mkdir()
+    await (tmp_path / "dir").rmdir()
+    assert not await (tmp_path / "dir").exists()
+
+
+@pytest.mark.darwin
+async def test_mounts(client: DarwinClient) -> None:
+    assert "/" in [mount.f_mntonname for mount in await client.fs.mounts()]
+
+
+@pytest.mark.darwin
+async def test_clonefile_and_copyfile(client: DarwinClient, tmp_path: RemotePath[DarwinClient]) -> None:
+    await client.fs.write_file(tmp_path / "file", b"data")
+    await client.fs.clonefile(tmp_path / "file", tmp_path / "clone")
+    await client.fs.copyfile(tmp_path / "file", tmp_path / "copy")
+    assert await client.fs.read_file(tmp_path / "clone") == b"data"
+    assert await client.fs.read_file(tmp_path / "copy") == b"data"
+    with pytest.raises(RpcFileExistsError):
+        await client.fs.clonefile(tmp_path / "file", tmp_path / "clone")
+
+
+@pytest.mark.ios
+async def test_protection_class(client: DarwinClient, tmp_path: RemotePath[DarwinClient]) -> None:
+    await client.fs.write_file(tmp_path / "file", b"data")
+    await client.fs.set_protection_class(tmp_path / "file", 2)
+    assert await client.fs.get_protection_class(tmp_path / "file") == 2
+
+
 @pytest.mark.darwin
 async def test_entitlements(client: DarwinClient, tmp_path: RemotePath[DarwinClient]) -> None:
     assert await client.fs.entitlements("/usr/libexec/trustd")
     assert await client.fs.entitlements("/bin/ls") == {}
     with pytest.raises(BadReturnValueError):
         await client.fs.entitlements(tmp_path / "missing")
+
+
+@pytest.mark.darwin
+async def test_statfs(client: DarwinClient, tmp_path: RemotePath[DarwinClient]) -> None:
+    vfs = await client.fs.statfs(tmp_path)
+    assert vfs.f_blocks > 0
+    assert vfs.f_mntonname.startswith("/")
+    assert vfs.f_mntfromname
