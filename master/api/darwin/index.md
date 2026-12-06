@@ -101,7 +101,7 @@ class DarwinFs(Fs["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
             count = (await self._client.symbols.getfsstat64(buf, size, MNT_NOWAIT)).c_int32
             if count < 0:
                 await self._client.raise_errno_exception("getfsstat failed")
-            return parse_array(statfs64, await buf.peek(count * statfs64.SIZE))
+            return Array(statfs64, count).parse(await buf.peek(count * statfs64.SIZE))
 
     async def clonefile(self, src: str | PurePath, dst: str | PurePath, flags: int = 0) -> None:
         """Create `dst` as a copy-on-write clone of `src` (same APFS volume only)."""
@@ -329,7 +329,7 @@ async def mounts(self) -> list[statfs64]:
         count = (await self._client.symbols.getfsstat64(buf, size, MNT_NOWAIT)).c_int32
         if count < 0:
             await self._client.raise_errno_exception("getfsstat failed")
-        return parse_array(statfs64, await buf.peek(count * statfs64.SIZE))
+        return Array(statfs64, count).parse(await buf.peek(count * statfs64.SIZE))
 ```
 
 #### clonefile
@@ -2903,7 +2903,7 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
         )
 
         buf = await self.peek(all_image_infos.infoArray, all_image_infos.infoArrayCount * dyld_image_info_t.SIZE)
-        for image in parse_array(dyld_image_info_t, buf):
+        for image in Array(dyld_image_info_t, all_image_infos.infoArrayCount).parse(buf):
             path = await self.peek_str(image.imageFilePath)
             result.append(Image(address=self.get_process_symbol(image.imageLoadAddress), path=path))
         return result
@@ -2986,7 +2986,7 @@ class Process(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbo
                 if not size:
                     raise BadReturnValueError("proc_pidinfo(PROC_PIDLISTFDS) failed")
 
-                for fd in parse_array(proc_fdinfo, await fdinfo_buf.peek(size)):
+                for fd in Array(proc_fdinfo, size // proc_fdinfo.SIZE).parse(await fdinfo_buf.peek(size)):
                     if fd.proc_fdtype == PROX_FDTYPE_VNODE:
                         # file
                         vs = await self._client.symbols.proc_pidfdinfo(
@@ -3886,7 +3886,7 @@ async def images(self) -> list[Image]:
     )
 
     buf = await self.peek(all_image_infos.infoArray, all_image_infos.infoArrayCount * dyld_image_info_t.SIZE)
-    for image in parse_array(dyld_image_info_t, buf):
+    for image in Array(dyld_image_info_t, all_image_infos.infoArrayCount).parse(buf):
         path = await self.peek_str(image.imageFilePath)
         result.append(Image(address=self.get_process_symbol(image.imageLoadAddress), path=path))
     return result
@@ -4012,7 +4012,7 @@ async def fd_structs(self) -> list[FdStruct]:
             if not size:
                 raise BadReturnValueError("proc_pidinfo(PROC_PIDLISTFDS) failed")
 
-            for fd in parse_array(proc_fdinfo, await fdinfo_buf.peek(size)):
+            for fd in Array(proc_fdinfo, size // proc_fdinfo.SIZE).parse(await fdinfo_buf.peek(size)):
                 if fd.proc_fdtype == PROX_FDTYPE_VNODE:
                     # file
                     vs = await self._client.symbols.proc_pidfdinfo(
@@ -5436,7 +5436,7 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
             mask_vals = struct.unpack(f"<{count}I", await masks.peek(4 * count))
             behavior_vals = struct.unpack(f"<{count}I", await behaviors.peek(4 * count))
             flavor_vals = struct.unpack(f"<{count}I", await flavors.peek(4 * count))
-            port_infos = parse_array(ipc_info_port_t, await ports_info.peek(count * ipc_info_port_t.SIZE))
+            port_infos = Array(ipc_info_port_t, count).parse(await ports_info.peek(count * ipc_info_port_t.SIZE))
 
             result: dict[int, MachPortExceptionInfo] = {}
             for i in range(count):
@@ -5521,7 +5521,9 @@ class DarwinProcesses(Processes["DarwinClient[DarwinSymbolT_co]"], Generic[Darwi
 
             table_count = int((await p_table_count.getindex(0)).c_uint32)
             table_ptr = await p_table.getindex(0)
-            entries = parse_array(ipc_info_name_t, await table_ptr.peek(table_count * ipc_info_name_t.SIZE))
+            entries = Array(ipc_info_name_t, table_count).parse(
+                await table_ptr.peek(table_count * ipc_info_name_t.SIZE)
+            )
             if table_ptr:
                 await self._client.symbols.vm_deallocate(mach_task_self, table_ptr, table_count * ipc_info_name_t.SIZE)
 
