@@ -397,3 +397,26 @@ async def test_statfs(client: DarwinClient, tmp_path: RemotePath[DarwinClient]) 
     assert vfs.f_blocks > 0
     assert vfs.f_mntonname.startswith("/")
     assert vfs.f_mntfromname
+
+
+async def test_walk_does_not_descend_into_symlinked_directories(
+    client: SyncClient, tmp_path: RemotePath[SyncClient]
+) -> None:
+    await client.fs.mkdir(tmp_path / "outside")
+    await client.fs.write_file(tmp_path / "outside" / "keep", b"")
+    await client.fs.mkdir(tmp_path / "tree")
+    await client.fs.symlink(tmp_path / "outside", tmp_path / "tree" / "link")
+    walked = [item async for item in client.fs.walk(tmp_path / "tree")]
+    assert walked == [(str(tmp_path / "tree"), ["link"], [])]
+    # so a recursive chmod stays inside the tree
+    before = (await client.fs.stat(tmp_path / "outside" / "keep")).st_mode
+    await client.fs.chmod(tmp_path / "tree", 0o700, recursive=True)
+    assert (await client.fs.stat(tmp_path / "outside" / "keep")).st_mode == before
+
+
+async def test_remote_path_remove_dangling_symlink(client: SyncClient, tmp_path: RemotePath[SyncClient]) -> None:
+    link = tmp_path / "dangling"
+    await client.fs.symlink(tmp_path / "missing", link)
+    await link.remove()
+    assert not await client.fs.listdir(tmp_path)
+    await link.remove()  # a missing path is not an error

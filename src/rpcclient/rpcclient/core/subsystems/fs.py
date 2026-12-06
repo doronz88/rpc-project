@@ -674,8 +674,11 @@ class RemotePath(PurePosixPath, ClientBound[ClientT_co]):
         :param recursive:
         :param force:
         """
-        if await self.exists():
-            await self._client.fs.remove(self._path, recursive=recursive, force=force)
+        try:
+            await self._client.fs.lstat(self._path)  # not exists(): a dangling symlink is there to remove
+        except RpcFileNotFoundError:
+            return
+        await self._client.fs.remove(self._path, recursive=recursive, force=force)
 
 
 class RemoteTemporaryDir(RemotePath[ClientT_co]):
@@ -1300,7 +1303,7 @@ class Fs(ClientBound[ClientT_co], abc.ABC):
         topdown: bool = True,
         onerror: Callable[[Exception], object] | None = None,
     ) -> AsyncGenerator[tuple[str, list[str], list[str]]]:
-        """provides the same results as os.walk(top)
+        """provides the same results as os.walk(top): a symlink to a directory is listed, and not descended into
 
         ```python
         async for root, dirs, files in p.fs.walk("/tmp/demo/sub"):
@@ -1310,11 +1313,14 @@ class Fs(ClientBound[ClientT_co], abc.ABC):
         top = str(top)
         dirs = []
         files = []
+        links = set()
         try:
             for entry in await self.scandir(top):
                 try:
                     if await entry.is_dir():
                         dirs.append(entry.name)
+                        if await entry.is_symlink():
+                            links.add(entry.name)
                     else:
                         files.append(entry.name)
                 except Exception as e:
@@ -1330,6 +1336,8 @@ class Fs(ClientBound[ClientT_co], abc.ABC):
             yield top, dirs, files
 
         for d in dirs:
+            if d in links:
+                continue
             async for item in self.walk(posixpath.join(top, d), topdown=topdown, onerror=onerror):
                 yield item
 
