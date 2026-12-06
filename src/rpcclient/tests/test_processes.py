@@ -1,5 +1,6 @@
 import asyncio
 import socket
+import sys
 from collections.abc import AsyncGenerator
 from io import StringIO
 from pathlib import Path, PurePath
@@ -153,6 +154,7 @@ async def test_sandbox(client: DarwinClient, busy_process: Process) -> None:
 @pytest.mark.darwin
 async def test_vm_protect_and_search(busy_process: Process) -> None:
     needle = uuid4().bytes
+    await busy_process.regions()  # memory allocated after a first listing has to be seen too
     address = await busy_process.vm_allocate(0x4000)
     await busy_process.poke(address + 0x10, needle)
     assert await busy_process.search(needle) == [address + 0x10]
@@ -256,6 +258,114 @@ async def test_thread_state(busy_process: Process) -> None:
         assert state.rip
         assert state.rsp
     assert type(state).parse(state.build()) == state
+
+
+@pytest.mark.darwin
+async def test_threads_are_listed_without_the_control_port(
+    busy_process: Process, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def refuse(self: Process) -> int:
+        raise BadReturnValueError("task_for_pid() failed")
+
+    monkeypatch.setattr(Process, "task", refuse)
+    await busy_process.suspend()
+    thread = (await busy_process.threads())[0]
+    state = await thread.get_state()
+    with pytest.raises(BadReturnValueError):
+        await thread.set_state(state)  # a read-only thread port
+
+
+@pytest.mark.darwin
+@pytest.mark.local_machine
+async def test_thread_set_state(client: DarwinClient) -> None:
+    # the kernel refuses to set the thread state of Apple's own binaries, so the target is this interpreter
+    argv = [sys.executable, "-c", "import time; time.sleep(1000)"]
+    process = await client.processes.get_by_pid(
+        (await client.spawn(argv, stdout=StringIO(), stdin="", background=True)).pid
+    )
+    try:
+        await process.suspend()
+        thread = (await process.threads())[0]
+        state = await thread.get_state()
+        if isinstance(state, arm_thread_state64_t):
+            state.x[19] = 0x4141
+        else:
+            assert isinstance(state, x86_thread_state64_t)
+            state.r15 = 0x4141
+        await thread.set_state(state)
+        assert await thread.get_state() == state
+        await thread.suspend()
+        await thread.resume()
+        await process.resume()
+    finally:
+        await process.kill(SIGKILL)
+
+
+@pytest.mark.darwin
+async def test_thread_set_state_of_platform_binary_fails_harmlessly(
+    client: DarwinClient, busy_process: Process
+) -> None:
+    # busy_process is /usr/bin/yes, one of Apple's binaries: through a control port the kernel would kill the server
+    await busy_process.suspend()
+    try:
+        thread = (await busy_process.threads())[0]
+        with pytest.raises(BadReturnValueError):
+            await thread.set_state(await thread.get_state())
+    finally:
+        await busy_process.resume()
+    assert await client.symbols.getpid()
+
+
+@pytest.mark.darwin
+async def test_get_symbol_class_info_of_memory_that_is_not_an_object(busy_process: Process) -> None:
+    address = await busy_process.vm_allocate(0x4000)
+    assert await busy_process.get_symbol_class_info(address) == 0
+    with pytest.raises(BadReturnValueError):
+        await busy_process.get_symbol_class_info(0x4141414140)  # not mapped
+    assert await busy_process.name() == "yes"  # the connection survived
+
+
+@pytest.mark.darwin
+async def test_procargs2_of_spawned_process(client: DarwinClient) -> None:
+    # the kernel pads the executable path of this one with six NULs
+    pid = (await client.spawn(["/bin/sleep", "1000"], stdout=StringIO(), stdin="", background=True)).pid
+    try:
+        process = await client.processes.get_by_pid(pid)
+        args = await process.procargs2()
+        assert (args.argc, args.executable, args.argv) == (2, "/bin/sleep", ["/bin/sleep", "1000"])
+        assert await process.arguments() == ["1000"]
+    finally:
+        await client.processes.kill(pid, SIGKILL)
+
+
+@pytest.mark.darwin
+async def test_waitpid_of_background_child(client: DarwinClient) -> None:
+    pid = (await client.spawn(["/bin/sleep", "1000"], stdout=StringIO(), stdin="", background=True)).pid
+    process = await client.processes.get_by_pid(pid)
+    assert await process.waitpid(1) == 0  # WNOHANG: still running
+    await process.kill(SIGKILL)
+    # the server reaps the child itself, so all that is left to see is that it is gone
+    with pytest.raises(BadReturnValueError, match="No child processes"):
+        for _ in range(50):
+            await process.waitpid(1)
+            await asyncio.sleep(0.1)
+
+
+@pytest.mark.darwin
+async def test_dump_app_of_unencrypted_image(
+    client: DarwinClient, tmp_path: RemotePath[DarwinClient], tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    executable = tmp_path / "Test.app" / "sleep"
+    await executable.parent.mkdir()
+    await client.fs.write_file(executable, await client.fs.read_file("/bin/sleep"))
+    pid = (await client.spawn([str(executable), "1000"], stdout=StringIO(), stdin="", background=True)).pid
+    try:
+        output_dir = tmp_path_factory.mktemp("dump")
+        await (await client.processes.get_by_pid(pid)).dump_app(output_dir)
+        # the slice of the (universal) file that is loaded, untouched as it has no LC_ENCRYPTION_INFO
+        assert (output_dir / "sleep").read_bytes()[:4] == b"\xcf\xfa\xed\xfe"
+    finally:
+        await client.processes.kill(pid, SIGKILL)
 
 
 @pytest.mark.darwin

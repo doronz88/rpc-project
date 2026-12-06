@@ -23,15 +23,21 @@ class Processes(ClientBound[ClientT_co]):
             raise BadReturnValueError(f"kill({pid}, {sig}) failed ({await self._client.get_last_error()})")
 
     async def waitpid(self, pid: int, flags: int = 0) -> int:
-        """Wait for a remote process to change state and return status.
+        """Wait for a child of the server to change state and return its wait status, as waitpid(2) fills it.
 
-        Only children of the server can be waited for. `flags` takes the waitpid(2) options (1 is WNOHANG).
+        `flags` takes the waitpid(2) options (1 is WNOHANG, which gives 0 while the child is still running).
+
+        The server reaps the children of `spawn(..., background=True)` itself, so their status is normally lost:
+        once such a child has exited this raises `BadReturnValueError` (No child processes). A blocking call does
+        return when the child exits, by raising that error, unless it happens to collect the status before the
+        server does. The status of a foreground `spawn()` is the `error` of its result.
 
         ```python
         p.processes.waitpid(pid, 1)  # 0 while the child is still running
         ```
         """
-        async with self._client.safe_malloc(8) as stat_loc:
+        # zeroed: with WNOHANG nothing is written while the child is still running
+        async with self._client.safe_calloc(8) as stat_loc:
             err = (await self._client.symbols.waitpid(pid, stat_loc, flags)).c_int64
             if err == -1:
                 raise BadReturnValueError(f"waitpid(): returned {err} ({await self._client.get_last_error()})")
