@@ -20,7 +20,6 @@ from rpcclient.clients.darwin.structs import utsname
 from rpcclient.clients.darwin.subsystems.biome import Biome
 from rpcclient.clients.darwin.subsystems.bluetooth import Bluetooth
 from rpcclient.clients.darwin.subsystems.core_graphics import CoreGraphics
-from rpcclient.clients.darwin.subsystems.darwin_lief import DarwinLief
 from rpcclient.clients.darwin.subsystems.dns import Dns
 from rpcclient.clients.darwin.subsystems.duet import Duet
 from rpcclient.clients.darwin.subsystems.fs import DarwinFs
@@ -158,10 +157,6 @@ class DarwinClient(CoreClient[DarwinSymbolT_co]):
     @subsystem
     def hid(self) -> Hid[DarwinSymbolT_co]:
         return Hid(self)
-
-    @subsystem
-    def lief(self) -> DarwinLief[DarwinSymbolT_co]:
-        return DarwinLief(self)
 
     @subsystem
     def bluetooth(self) -> Bluetooth[DarwinSymbolT_co]:

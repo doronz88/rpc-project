@@ -106,12 +106,6 @@ class MissingLibraryError(RpcClientException):
     pass
 
 
-class NoEntitlementsError(RpcClientException):
-    """binary contains no entitlements"""
-
-    pass
-
-
 class HarGlobalNotFoundError(RpcClientException):
     """Failed to find Harlogger global"""
 

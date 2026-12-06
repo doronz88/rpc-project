@@ -861,7 +861,6 @@ kSecCodeMagicRequirementSet = 0xFADE0C01  # requirement set
 kSecCodeMagicCodeDirectory = 0xFADE0C02  # CodeDirectory
 kSecCodeMagicEmbeddedSignature = 0xFADE0CC0  # single-architecture embedded signature
 kSecCodeMagicDetachedSignature = 0xFADE0CC1  # detached multi-architecture signature
-kSecCodeMagicEntitlement = 0xFADE7171  # entitlement blob
 
 
 class IOHIDDigitizerTransducerType(Enum):

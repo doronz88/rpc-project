@@ -46,4 +46,6 @@ class CrashReports(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[Darwin
     async def clear(self, prefixed: str = "") -> None:
         """remove all existing crash reports"""
         for entry in await self.list(prefixed=prefixed):
-            await self._client.fs.remove(entry.filename)
+            # list() always sets the filename, but pycrashreport types it as optional
+            if entry.filename is not None:
+                await self._client.fs.remove(entry.filename)

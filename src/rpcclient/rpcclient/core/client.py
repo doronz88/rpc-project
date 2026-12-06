@@ -47,7 +47,6 @@ from rpcclient.core.structs.consts import (
 from rpcclient.core.structs.generic import block_descriptor, block_literal
 from rpcclient.core.subsystems.decorator import subsystem
 from rpcclient.core.subsystems.fs import Fs
-from rpcclient.core.subsystems.lief import Lief
 from rpcclient.core.subsystems.network import Network
 from rpcclient.core.subsystems.processes import Processes
 from rpcclient.core.subsystems.sysctl import Sysctl
@@ -231,10 +230,6 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
     @subsystem
     def network(self) -> Network[Self]:
         return Network(self)
-
-    @subsystem
-    def lief(self) -> Lief[Self]:
-        return Lief(self)
 
     @subsystem
     def sysctl(self) -> Sysctl[Self]:
