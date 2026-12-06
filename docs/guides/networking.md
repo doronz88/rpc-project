@@ -1,8 +1,9 @@
 # Networking
 
 The `network` subsystem (`p.network`) does networking from the target's side: it lists the target's interfaces,
-resolves host names with the target's resolver and opens TCP and Unix-domain connections from the target process.
-On Darwin clients it also reads and sets the system proxy and can remove certificate pinning. On iOS, `p.wifi`
+resolves host names with the target's resolver, opens TCP and Unix-domain connections from the target process,
+listens for them and sends UDP datagrams. On Darwin clients it also lists the routing and ARP tables and
+per-interface counters, reads and sets the system proxy and can remove certificate pinning. On iOS, `p.wifi`
 controls the Wi-Fi radio. The mDNSResponder cache has its own guide: [DNS cache](dns.md).
 
 !!! note
@@ -28,6 +29,16 @@ the name doesn't resolve. `addresses` holds IPv4 addresses as strings:
 entry = p.network.gethostbyname("apple.com")
 entry.addresses
 p.network.gethostbyname("no-such-host.invalid")   # None
+```
+
+`getaddrinfo(host, port=None, family=0, socktype=0)` is the IPv6-aware variant. It returns
+`Addrinfo(family, socktype, protocol, address)` tuples, where `address` is `(host, port)`, and `[]` if the name
+doesn't resolve:
+
+```python
+from rpcclient.core.structs.consts import SOCK_STREAM
+
+p.network.getaddrinfo("apple.com", 443, socktype=SOCK_STREAM)
 ```
 
 ## Connecting from the target
@@ -71,9 +82,52 @@ The `Socket` methods are:
   `fcntl()` and `setsockopt()`.
 - `fd` is the remote file descriptor.
 
-There are no helpers for UDP or for listening. `p.network.socket(family, socktype, proto)` creates a socket and
-returns its raw file descriptor, which you can drive with `bind()`, `listen()`, `sendto()` and so on through
-`p.symbols` (see [Calling native functions](calling-native-functions.md)).
+- `getsockname()` and `getpeername()` return the local and remote address: `(host, port)`, or the path of a Unix
+  socket. `getsockopt(level, option_name, size=4)` returns the raw option value, and `shutdown(how=SHUT_RDWR)`
+  shuts the connection down without closing the descriptor.
+
+For anything else, `p.network.socket(family, socktype, proto)` creates a socket and returns its raw file
+descriptor, which you can drive through `p.symbols` (see [Calling native functions](calling-native-functions.md)).
+
+## Listening on the target
+
+`tcp_listen(address, port, backlog=5)` binds and listens on the target (port `0` picks a free one, and
+`SO_REUSEADDR` is set); `unix_listen(path)` does the same on a Unix socket path. `accept()` blocks until a peer
+connects and returns the connection and the peer's address:
+
+```python
+async with await p.network.tcp_listen("0.0.0.0", 0) as server:
+    _, port = await server.getsockname()
+    connection, peer = await server.accept()
+    async with connection:
+        print(peer, await connection.recv(1024))
+```
+
+## UDP
+
+`udp_socket(address=None, port=0)` creates a UDP socket, bound if an address is given. Pass an IPv6 literal to get
+an IPv6 socket. `sendto(buf, address, port)` sends a datagram and `recvfrom(size=1024)` returns
+`(data, (host, port))`:
+
+```python
+async with await p.network.udp_socket("0.0.0.0", 5353) as sock:
+    data, sender = await sock.recvfrom()
+    await sock.sendto(b"pong", *sender)
+```
+
+## Routes, neighbours and interface counters (Darwin)
+
+```python
+p.network.routes()             # Route(destination, gateway, netmask, flags, interface), IPv4
+p.network.routes(AF_INET6)     # AF_INET6 from rpcclient.core.structs.consts
+p.network.default_gateway()    # '192.168.1.1', or None without a default route
+p.network.arp_table()          # Neighbor(address, mac, interface); mac is None while unresolved
+p.network.interface_stats()    # InterfaceStats(name, index, flags, mtu, ipackets, ierrors, opackets, ...)
+```
+
+A route's `netmask` is `None` for a host route, and its `gateway` is an address, a MAC address, or `link#N` for
+a directly connected network. The kernel rounds the byte counters of `interface_stats()` for processes without
+the entitlement `netstat` has, so `ibytes`/`obytes` are approximate.
 
 ## Proxies and certificate pinning (Darwin)
 
