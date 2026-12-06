@@ -144,7 +144,10 @@ class DirEntry(ClientBound[ClientT_co]):
             d_types = {S_IFLNK: DT_LNK, S_IFDIR: DT_DIR, S_IFREG: DT_REG}
             return self._entry.d_type == d_types[mode]
         else:
-            st_mode = (await self.stat(follow_symlinks=follow_symlinks)).st_mode
+            try:
+                st_mode = (await self.stat(follow_symlinks=follow_symlinks)).st_mode
+            except RpcFileNotFoundError:
+                return False  # a dangling symlink, as in os.DirEntry
             if not st_mode:
                 await self._client.raise_errno_exception(f"failed to stat(): {self.path}")
             return (st_mode & S_IFMT) == mode
@@ -501,7 +504,7 @@ class RemotePath(PurePosixPath, ClientBound[ClientT_co]):
         p.fs.remote_path("/tmp/demo/hello.txt").is_dir()  # False
         ```
         """
-        return bool((await self.stat()).st_mode & S_IFDIR)
+        return ((await self.stat()).st_mode & S_IFMT) == S_IFDIR
 
     async def is_file(self) -> bool:
         """Return True if the path is a regular file.
@@ -745,8 +748,20 @@ class Fs(ClientBound[ClientT_co], abc.ABC):
             if stat.S_ISDIR(src_lstat.st_mode):
                 await self._cp_dir(src_file, dest_file, force)
             elif stat.S_ISLNK(src_lstat.st_mode):
-                symlink_full = await _do_path_op(src_file.readlink)
-                await _do_path_op(dest_file.symlink_to, symlink_full)
+                # exists() follows the link: only lstat sees a link that is already there
+                try:
+                    await _do_path_op(dest_file.lstat)
+                except (FileNotFoundError, RpcFileNotFoundError):
+                    pass
+                else:
+                    if not force:
+                        continue
+                    await _do_path_op(dest_file.unlink)
+                if isinstance(src_file, RemotePath):
+                    target = await self.readlink(src_file, absolute=False)
+                else:
+                    target = os.readlink(src_file)
+                await _do_path_op(dest_file.symlink_to, target)
             elif await _do_path_op(dest_file.exists) and not force:
                 pass
             else:
@@ -807,7 +822,7 @@ class Fs(ClientBound[ClientT_co], abc.ABC):
         p.fs.is_file("/tmp/demo")  # False
         ```
         """
-        return bool((await self.stat(path)).st_mode & S_IFREG)
+        return ((await self.stat(path)).st_mode & S_IFMT) == S_IFREG
 
     async def _chown(self, path: str | PurePath, uid: int, gid: int) -> None:
         """Change owner and group for a remote path."""
@@ -854,20 +869,26 @@ class Fs(ClientBound[ClientT_co], abc.ABC):
             await self._client.raise_errno_exception(f"failed to remove: {path}")
 
     async def remove(self, path: str | PurePath, recursive: bool = False, force: bool = False) -> None:
-        """Remove a file or directory tree on the remote filesystem.
+        """Remove a file or directory tree on the remote filesystem. Symbolic links are removed, never followed.
 
         ```python
         p.fs.remove("/tmp/demo/hello.txt")
         p.fs.remove("/tmp/demo/sub", recursive=True)
-        p.fs.remove("/tmp/demo/missing", force=True)  # no error
+        p.fs.remove("/tmp/demo/missing", recursive=True, force=True)  # no error
         ```
         """
-        if not recursive or await self.is_file(path):
-            await self._remove(path, force=force)
-            return
-
-        async for filename in self.find(path, topdown=False):
-            await self._remove(filename, force=force)
+        if recursive:
+            try:
+                is_dir = ((await self.lstat(path)).st_mode & S_IFMT) == S_IFDIR
+            except RpcFileNotFoundError:
+                if force:
+                    return
+                raise
+            if is_dir:
+                # symlinks are removed, never followed
+                for entry in await self.scandir(path):
+                    await self.remove(entry.path, recursive=await entry.is_dir(follow_symlinks=False), force=force)
+        await self._remove(path, force=force)
 
     async def rename(self, old: str | PurePath, new: str | PurePath) -> None:
         """Rename or move a path on the remote filesystem.
