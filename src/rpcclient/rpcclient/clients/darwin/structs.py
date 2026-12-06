@@ -424,11 +424,33 @@ proc_fileinfo = Struct(
     "fi_openflags" / Int32ul,
     "fi_status" / Int32ul,
     "fi_offset" / off_t,
+    "fi_type" / Int32sl,
     "fi_guardflags" / Int32ul,
 )
 
-# A copy of stat64 with static sized fields.
-vinfo_stat = stat64
+vinfo_stat = Struct(
+    "vst_dev" / Int32ul,
+    "vst_mode" / Int16ul,
+    "vst_nlink" / Int16ul,
+    "vst_ino" / Int64ul,
+    "vst_uid" / uid_t,
+    "vst_gid" / gid_t,
+    "vst_atime" / Int64sl,
+    "vst_atimensec" / Int64sl,
+    "vst_mtime" / Int64sl,
+    "vst_mtimensec" / Int64sl,
+    "vst_ctime" / Int64sl,
+    "vst_ctimensec" / Int64sl,
+    "vst_birthtime" / Int64sl,
+    "vst_birthtimensec" / Int64sl,
+    "vst_size" / off_t,
+    "vst_blocks" / Int64sl,
+    "vst_blksize" / Int32sl,
+    "vst_flags" / Int32ul,
+    "vst_gen" / Int32ul,
+    "vst_rdev" / Int32ul,
+    "vst_qspare" / Array(2, Int64sl),
+)
 
 vnode_info = Struct(
     "vi_stat" / vinfo_stat,
@@ -446,6 +468,60 @@ vnode_info_path = Struct(
 vnode_fdinfowithpath = Struct(
     "pfi" / proc_fileinfo,
     "pvip" / vnode_info_path,
+)
+
+proc_vnodepathinfo = Struct(
+    "pvi_cdir" / vnode_info_path,
+    "pvi_rdir" / vnode_info_path,
+)
+
+RUSAGE_INFO_V4 = 4
+
+rusage_info_v4 = Struct(
+    "ri_uuid" / Bytes(16),
+    "ri_user_time" / uint64_t,
+    "ri_system_time" / uint64_t,
+    "ri_pkg_idle_wkups" / uint64_t,
+    "ri_interrupt_wkups" / uint64_t,
+    "ri_pageins" / uint64_t,
+    "ri_wired_size" / uint64_t,
+    "ri_resident_size" / uint64_t,
+    "ri_phys_footprint" / uint64_t,
+    "ri_proc_start_abstime" / uint64_t,
+    "ri_proc_exit_abstime" / uint64_t,
+    "ri_child_user_time" / uint64_t,
+    "ri_child_system_time" / uint64_t,
+    "ri_child_pkg_idle_wkups" / uint64_t,
+    "ri_child_interrupt_wkups" / uint64_t,
+    "ri_child_pageins" / uint64_t,
+    "ri_child_elapsed_abstime" / uint64_t,
+    "ri_diskio_bytesread" / uint64_t,
+    "ri_diskio_byteswritten" / uint64_t,
+    "ri_cpu_time_qos_default" / uint64_t,
+    "ri_cpu_time_qos_maintenance" / uint64_t,
+    "ri_cpu_time_qos_background" / uint64_t,
+    "ri_cpu_time_qos_utility" / uint64_t,
+    "ri_cpu_time_qos_legacy" / uint64_t,
+    "ri_cpu_time_qos_user_initiated" / uint64_t,
+    "ri_cpu_time_qos_user_interactive" / uint64_t,
+    "ri_billed_system_time" / uint64_t,
+    "ri_serviced_system_time" / uint64_t,
+    "ri_logical_writes" / uint64_t,
+    "ri_lifetime_max_phys_footprint" / uint64_t,
+    "ri_instructions" / uint64_t,
+    "ri_cycles" / uint64_t,
+    "ri_billed_energy" / uint64_t,
+    "ri_serviced_energy" / uint64_t,
+    "ri_interval_max_phys_footprint" / uint64_t,
+    "ri_runnable_time" / uint64_t,
+)
+
+memorystatus_priority_entry_t = Struct(
+    "pid" / pid_t,
+    "priority" / Int32sl,
+    "user_data" / uint64_t,
+    "limit" / Int32sl,
+    "state" / uint32_t,
 )
 
 sockbuf_info = Struct(
