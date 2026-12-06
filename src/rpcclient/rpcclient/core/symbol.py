@@ -541,14 +541,15 @@ class Symbol(AbstractSymbol):
         """Call this symbol as a function pointer.
 
         Arguments may be ints (symbols included), floats, strings, bytes, enum members and paths. The result is a
-        symbol, unless `return_float64=True` (the function returns a double) or `return_raw=True` (get the return
-        registers: `x0`-`x7` and `d0`-`d7` on arm64). For a variadic function, pass the index of its first variadic
-        argument as `va_list_index`.
+        symbol, unless `return_float64=True` (the function returns a double), `return_float32=True` (a float) or
+        `return_raw=True` (get the return registers: `x0`-`x7` and `d0`-`d7` on arm64). For a variadic function, pass
+        the index of its first variadic argument as `va_list_index`.
 
         ```python
         p.symbols.strlen.call("hello")  # <DarwinSymbol: 0x5>
         p.symbols.strlen("hello")  # <DarwinSymbol: 0x5>
         p.symbols.sqrt(16.0, return_float64=True)  # 4.0
+        p.symbols.strtof("1.5", 0, return_float32=True)  # 1.5
         out = p.symbols.malloc(64)
         p.symbols.snprintf(out, 64, "%d-%s", 7, "x", va_list_index=3)
         out.peek_str()  # '7-x'

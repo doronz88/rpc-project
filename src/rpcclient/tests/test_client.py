@@ -142,3 +142,19 @@ async def test_cancelled_call_keeps_replies_in_sync(client: Client) -> None:
     with pytest.raises(asyncio.CancelledError):
         await call
     assert await client.symbols.strlen("abc") == 3
+
+
+@pytest.mark.arm
+async def test_float32_call(client: Client) -> None:
+    # a float comes back in the low 32 bits of the register a double would use
+    assert await client.symbols.strtof("1.5", 0, return_float32=True) == 1.5
+    assert await client.symbols.strtof("-2.25", 0, return_float32=True) == -2.25
+
+
+async def test_symbols_jar_item_assignment(client: Client) -> None:
+    # the console sends `jar[name] = value` to `jar.setindex(name, value)` if the jar has such an attribute
+    assert getattr(client.symbols, "setindex", None) is None
+    async with client.safe_malloc(8) as buf:
+        client.symbols["my_buf"] = buf
+        assert client.symbols["my_buf"] == buf
+        del client.symbols["my_buf"]

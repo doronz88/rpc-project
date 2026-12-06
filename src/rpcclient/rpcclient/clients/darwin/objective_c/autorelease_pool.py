@@ -278,6 +278,9 @@ async def get_autorelease_pools(client: "DarwinClient[DarwinSymbolT]") -> list[A
     """
     end = await get_autorelease_pool_end(client)
     page_sym = await find_first_page(client)
+    if page_sym + SIZEOF_PAGE_DATA == end:
+        # nothing was pushed: reading a pool here would walk past the end and never get back to it
+        return []
     pool = await AutoreleasePool.create(client, page_sym + SIZEOF_PAGE_DATA)
     pools: list[AutoreleasePool] = [pool]
     while pool.end != end:
