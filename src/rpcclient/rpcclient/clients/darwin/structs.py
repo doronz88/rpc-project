@@ -424,11 +424,33 @@ proc_fileinfo = Struct(
     "fi_openflags" / Int32ul,
     "fi_status" / Int32ul,
     "fi_offset" / off_t,
+    "fi_type" / Int32sl,
     "fi_guardflags" / Int32ul,
 )
 
-# A copy of stat64 with static sized fields.
-vinfo_stat = stat64
+vinfo_stat = Struct(
+    "vst_dev" / Int32ul,
+    "vst_mode" / Int16ul,
+    "vst_nlink" / Int16ul,
+    "vst_ino" / Int64ul,
+    "vst_uid" / uid_t,
+    "vst_gid" / gid_t,
+    "vst_atime" / Int64sl,
+    "vst_atimensec" / Int64sl,
+    "vst_mtime" / Int64sl,
+    "vst_mtimensec" / Int64sl,
+    "vst_ctime" / Int64sl,
+    "vst_ctimensec" / Int64sl,
+    "vst_birthtime" / Int64sl,
+    "vst_birthtimensec" / Int64sl,
+    "vst_size" / off_t,
+    "vst_blocks" / Int64sl,
+    "vst_blksize" / Int32sl,
+    "vst_flags" / Int32ul,
+    "vst_gen" / Int32ul,
+    "vst_rdev" / Int32ul,
+    "vst_qspare" / Array(2, Int64sl),
+)
 
 vnode_info = Struct(
     "vi_stat" / vinfo_stat,
