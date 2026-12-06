@@ -142,6 +142,11 @@ class Keychain(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymb
             )
 
             err = (await self._client.symbols.SecItemCopyMatching(query, p_result)).c_int32
+            if err == -50:
+                # errSecParam: the macOS file-based keychain refuses to return the data of several password items
+                # at once, so settle for their attributes
+                await query.objc_call("removeObjectForKey:", await self._client.symbols.kSecReturnData.getindex(0))
+                err = (await self._client.symbols.SecItemCopyMatching(query, p_result)).c_int32
             if err != 0:
                 raise BadReturnValueError(f"SecItemCopyMatching() returned: {err}")
 

@@ -141,18 +141,31 @@ class BiomeEvent(Generic[DarwinSymbolT_co]):
     @staticmethod
     async def create(raw_event: DarwinSymbolT, stream: str) -> "BiomeEvent[DarwinSymbolT]":
         """
-        Create a BiomeEvent.
+        Create a BiomeEvent. `BiomeLibrary.read_stream()` does this for every event it reads.
+
+        ```python
+        async with p.biome.create_library() as library:
+            event = (await library.read_stream("Activity.Level"))[0]  # calls BiomeEvent.create()
+            print(event.data)  # e.g. {'eventTimestamp': 1794117004.913786, 'inUseStatus': 1}
+        ```
 
         :param raw_event: Raw Objective-C event object.
         :param stream: Stream identifier.
         """
-        data = json.loads(await (await raw_event.objc_call("json")).py(str))
+        # `-[BMStoreEvent json]` returns NSData
+        data = json.loads(await (await raw_event.objc_call("json")).py(bytes))
         return BiomeEvent(raw_event, data, stream)
 
     @cached_property
     def timestamp(self) -> datetime:
         """
         Event timestamp.
+
+        ```python
+        async with p.biome.create_library() as library:
+            event = (await library.read_stream("Activity.Level"))[0]
+            print(event.timestamp)  # e.g. 2026-11-08 07:50:04.913786
+        ```
 
         :return: Event timestamp.
         :rtype: datetime
@@ -274,6 +287,12 @@ class BiomeLibrary(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSy
         If *refresh* is `True`, copy the stream directory into `tmp_dir`
         before reading regurdless to the existance of a previously cached stream.
         Returns an empty list if the stream does not exist.
+
+        ```python
+        async with p.biome.create_library() as library:
+            for event in await library.read_stream("Activity.Level"):
+                print(event.timestamp, event.data)
+        ```
 
         :param str stream: Stream identifier.
         :param bool refresh: Whether to re-copy the stream before reading.
