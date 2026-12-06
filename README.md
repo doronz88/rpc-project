@@ -1,7 +1,7 @@
 # Rpc-Project
 
 <!-- markdownlint-disable MD013 -->
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/doronz88/rpc-project)
+[![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-0366d6)](https://deepwiki.com/doronz88/rpc-project)
 <!-- markdownlint-enable MD013 -->
 
 `rpc-project` is a simple, powerful **RPC service for controlling every aspect of a remote
