@@ -6,20 +6,19 @@ import pytest
 import pytest_asyncio
 
 from rpcclient.clients.darwin.client import DarwinClient
+from rpcclient.core.subsystems.fs import RemotePath
 from rpcclient.exceptions import NoSuchPreferenceError
 
 
 pytestmark = pytest.mark.darwin
 DOMAIN = "rpcserver"
 USERNAME = "kCFPreferencesAnyUser"
-PLIST_PATH = f"/Library/Preferences/{DOMAIN}.plist"
 
 
 @pytest_asyncio.fixture()
 async def tmp_preference(client: DarwinClient) -> AsyncGenerator[None]:
     await client.preferences.cf.set_dict({"key1": "value1"}, DOMAIN, USERNAME)
     await client.preferences.cf.sync(DOMAIN, USERNAME)
-    await client.fs.write_file(PLIST_PATH, plistlib.dumps({"key1": "value1"}))
     try:
         yield
     finally:
@@ -75,64 +74,72 @@ async def test_cf_clear(client: DarwinClient, tmp_preference: None) -> None:
         assert not await client.preferences.cf.get_dict(DOMAIN, USERNAME)
 
 
-async def test_sc_get_keys(client: DarwinClient, tmp_preference: None) -> None:
-    keys = await client.preferences.sc.get_keys(PLIST_PATH)
+@pytest_asyncio.fixture()
+async def sc_plist(client: DarwinClient, tmp_path: RemotePath[DarwinClient]) -> str:
+    # a file of its own: cfprefsd rewrites the plists of the domains it manages behind our back
+    path = str(tmp_path / "sc.plist")
+    await client.fs.write_file(path, plistlib.dumps({"key1": "value1"}))
+    return path
+
+
+async def test_sc_get_keys(client: DarwinClient, sc_plist: str) -> None:
+    keys = await client.preferences.sc.get_keys(sc_plist)
     assert "key1" in keys
 
 
-async def test_sc_get_dict(client: DarwinClient, tmp_preference: None) -> None:
-    dict_ = await client.preferences.sc.get_dict(PLIST_PATH)
+async def test_sc_get_dict(client: DarwinClient, sc_plist: str) -> None:
+    dict_ = await client.preferences.sc.get_dict(sc_plist)
     assert "key1" in dict_
 
 
-async def test_sc_object_keys(client: DarwinClient, tmp_preference: None) -> None:
-    async with await client.preferences.sc.open(PLIST_PATH) as pref:
+async def test_sc_object_keys(client: DarwinClient, sc_plist: str) -> None:
+    async with await client.preferences.sc.open(sc_plist) as pref:
         keys = await pref.keys()
     assert "key1" in keys
 
 
-async def test_sc_object_set(client: DarwinClient, tmp_preference: None) -> None:
-    async with await client.preferences.sc.open(PLIST_PATH) as pref:
+async def test_sc_object_set(client: DarwinClient, sc_plist: str) -> None:
+    async with await client.preferences.sc.open(sc_plist) as pref:
         await pref.set("key2", "value2")
-    assert (await client.preferences.sc.get_dict(PLIST_PATH))["key2"] == "value2"
+    assert (await client.preferences.sc.get_dict(sc_plist))["key2"] == "value2"
 
 
-async def test_sc_object_set_dict(client: DarwinClient, tmp_preference: None) -> None:
-    async with await client.preferences.sc.open(PLIST_PATH) as pref:
+async def test_sc_object_set_dict(client: DarwinClient, sc_plist: str) -> None:
+    async with await client.preferences.sc.open(sc_plist) as pref:
         await pref.set_dict({"hey": "you"})
-    assert await client.preferences.sc.get_dict(PLIST_PATH) == {"hey": "you"}
+    assert await client.preferences.sc.get_dict(sc_plist) == {"hey": "you"}
 
 
-async def test_sc_object_update_dict(client: DarwinClient, tmp_preference: None) -> None:
-    async with await client.preferences.sc.open(PLIST_PATH) as pref:
+async def test_sc_object_update_dict(client: DarwinClient, sc_plist: str) -> None:
+    async with await client.preferences.sc.open(sc_plist) as pref:
         await pref.update_dict({"hey": "you"})
-    dict_ = await client.preferences.sc.get_dict(PLIST_PATH)
+    dict_ = await client.preferences.sc.get_dict(sc_plist)
     assert dict_["key1"] == "value1"
     assert dict_["hey"] == "you"
 
 
-async def test_sc_object_remove(client: DarwinClient, tmp_preference: None) -> None:
-    async with await client.preferences.sc.open(PLIST_PATH) as pref:
+async def test_sc_object_remove(client: DarwinClient, sc_plist: str) -> None:
+    async with await client.preferences.sc.open(sc_plist) as pref:
         await pref.remove("key1")
-    assert "key1" not in await client.preferences.sc.get_dict(PLIST_PATH)
+    assert "key1" not in await client.preferences.sc.get_dict(sc_plist)
 
 
-async def test_sc_object_get(client: DarwinClient, tmp_preference: None) -> None:
-    async with await client.preferences.sc.open(PLIST_PATH) as pref:
+async def test_sc_object_get(client: DarwinClient, sc_plist: str) -> None:
+    async with await client.preferences.sc.open(sc_plist) as pref:
         val = await pref.get("key1")
     assert val == "value1"
 
 
-async def test_sc_object_get_dict(client: DarwinClient, tmp_preference: None) -> None:
-    async with await client.preferences.sc.open(PLIST_PATH) as pref:
+async def test_sc_object_get_dict(client: DarwinClient, sc_plist: str) -> None:
+    async with await client.preferences.sc.open(sc_plist) as pref:
         dict_ = await pref.get_dict()
     assert dict_ == {"key1": "value1"}
 
 
-async def test_sc_object_clear(client: DarwinClient, tmp_preference: None) -> None:
-    async with await client.preferences.sc.open(PLIST_PATH) as pref:
+async def test_sc_object_clear(client: DarwinClient, sc_plist: str) -> None:
+    async with await client.preferences.sc.open(sc_plist) as pref:
         await pref.clear()
-    assert not await client.preferences.sc.get_dict(PLIST_PATH)
+    assert not await client.preferences.sc.get_dict(sc_plist)
 
 
 class TestCustomDomain:
