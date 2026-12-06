@@ -34,16 +34,6 @@ class OsLogPreferencesBase(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generi
         self._client = client
         self._object: DarwinSymbolT_co = obj
 
-    async def name(self) -> str:
-        """Return the name of the subsystem or category.
-
-        ```python
-        subsystem = p.syslog.preferences_manager().get_subsystem("com.apple.CFNetwork")
-        subsystem.name()  # 'com.apple.CFNetwork'
-        ```
-        """
-        return await (await self._object.objc_call("name")).py(str)
-
     async def get_persisted_level(self) -> OsLogLevel:
         """Return the lowest level of the messages that are persisted to disk.
 
@@ -64,16 +54,6 @@ class OsLogPreferencesBase(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generi
         """
         await self._object.objc_call("setPersistedLevel:", value)
 
-    async def default_persisted_level(self) -> OsLogLevel:
-        """Return the persisted level that applies when none is set.
-
-        ```python
-        subsystem = p.syslog.preferences_manager().get_subsystem("com.apple.CFNetwork")
-        subsystem.default_persisted_level()  # an OsLogLevel
-        ```
-        """
-        return OsLogLevel(await self._object.objc_call("defaultPersistedLevel"))
-
     async def get_enabled_level(self) -> OsLogLevel:
         """Return the lowest level of the messages that are logged at all.
 
@@ -93,16 +73,6 @@ class OsLogPreferencesBase(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generi
         ```
         """
         await self._object.objc_call("setEnabledLevel:", value)
-
-    async def default_enabled_level(self) -> OsLogLevel:
-        """Return the enabled level that applies when none is set.
-
-        ```python
-        subsystem = p.syslog.preferences_manager().get_subsystem("com.apple.CFNetwork")
-        subsystem.default_enabled_level()  # an OsLogLevel
-        ```
-        """
-        return OsLogLevel(await self._object.objc_call("defaultEnabledLevel"))
 
     async def _verbosity_description(self) -> str:
         enabled_level = await type(self).get_enabled_level(self)
@@ -126,7 +96,41 @@ class OsLogPreferencesBase(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generi
         return f"<{self.__class__.__name__} (async)>"
 
 
-class OsLogPreferencesCategory(OsLogPreferencesBase[DarwinSymbolT_co]):
+class OsLogPreferencesNamedBase(OsLogPreferencesBase[DarwinSymbolT_co]):
+    """What subsystems and categories have and the manager does not: a name and default levels."""
+
+    async def name(self) -> str:
+        """Return the name of the subsystem or category.
+
+        ```python
+        subsystem = p.syslog.preferences_manager().get_subsystem("com.apple.CFNetwork")
+        subsystem.name()  # 'com.apple.CFNetwork'
+        ```
+        """
+        return await (await self._object.objc_call("name")).py(str)
+
+    async def default_persisted_level(self) -> OsLogLevel:
+        """Return the persisted level that applies when none is set.
+
+        ```python
+        subsystem = p.syslog.preferences_manager().get_subsystem("com.apple.CFNetwork")
+        subsystem.default_persisted_level()  # an OsLogLevel
+        ```
+        """
+        return OsLogLevel(await self._object.objc_call("defaultPersistedLevel"))
+
+    async def default_enabled_level(self) -> OsLogLevel:
+        """Return the enabled level that applies when none is set.
+
+        ```python
+        subsystem = p.syslog.preferences_manager().get_subsystem("com.apple.CFNetwork")
+        subsystem.default_enabled_level()  # an OsLogLevel
+        ```
+        """
+        return OsLogLevel(await self._object.objc_call("defaultEnabledLevel"))
+
+
+class OsLogPreferencesCategory(OsLogPreferencesNamedBase[DarwinSymbolT_co]):
     @staticmethod
     async def create(
         client: "DarwinClient[DarwinSymbolT]", category: str, subsystem: int
@@ -155,7 +159,7 @@ class OsLogPreferencesCategory(OsLogPreferencesBase[DarwinSymbolT_co]):
         return await (await self._object.objc_call("name")).py(str)
 
 
-class OsLogPreferencesSubsystem(OsLogPreferencesBase[DarwinSymbolT_co]):
+class OsLogPreferencesSubsystem(OsLogPreferencesNamedBase[DarwinSymbolT_co]):
     @staticmethod
     async def create(
         client: "DarwinClient[DarwinSymbolT]", subsystem: str

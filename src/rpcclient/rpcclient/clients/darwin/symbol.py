@@ -124,9 +124,17 @@ class AbstractDarwinSymbol(AbstractSymbol):
 
         ```python
         [code.name for code in p.symbol(0xE00002C2).osstatus]  # ['kIOReturnBadArgument']
+        "paramErr" in [code.name for code in p.symbol(-50).osstatus]  # True
         ```
         """
-        return get_possible_error_codes(self)
+        # error codes are mostly negative, while a symbol holds the unsigned 64-bit value
+        candidates = [int(self), self.c_int64]
+        if self <= 0xFFFFFFFF:
+            candidates.append(self.c_int32)
+        for candidate in candidates:
+            if (codes := get_possible_error_codes(candidate)) is not None:
+                return codes
+        return None
 
 
 class DarwinSymbol(Symbol, AbstractDarwinSymbol):

@@ -3,10 +3,21 @@ import pytest
 from rpcclient.clients.darwin.client import DarwinClient
 from rpcclient.clients.darwin.consts import NSStringEncoding
 from rpcclient.clients.darwin.objective_c.objective_c_class import BoundObjectiveCMethod
+from rpcclient.clients.darwin.objective_c.objective_c_symbol import ObjectiveCSymbol, SettingIvarError
 from rpcclient.clients.darwin.symbol import DarwinSymbol
 
 
 pytestmark = pytest.mark.darwin
+
+
+async def _create_exception(client: DarwinClient) -> ObjectiveCSymbol:
+    NSException = await client.symbols.objc_getClass("NSException")
+    exception = await (await NSException.objc_call("alloc")).objc_call(
+        "initWithName:reason:userInfo:", await client.cf("name"), await client.cf("first"), 0
+    )
+    result = exception.objc_symbol
+    await result.reload()
+    return result
 
 
 async def test_method_by_method_name(client: DarwinClient) -> None:
@@ -53,3 +64,33 @@ async def test_ivar_symbol(client: DarwinClient) -> None:
     ascii_encoding = NSStringEncoding.NSASCIIStringEncoding
     str1 = (await NSString.stringWithCString_encoding_("Taylor Swift", ascii_encoding)).objc_symbol
     assert isinstance(await str1.get("isa"), DarwinSymbol)
+
+
+async def test_object_ivar_is_objc_symbol(client: DarwinClient) -> None:
+    exception = await _create_exception(client)
+    reason = await exception.get("reason")
+    assert isinstance(reason, ObjectiveCSymbol)
+    assert await reason.py() == "first"
+    # nil is not an object
+    assert isinstance(await exception.get("userInfo"), DarwinSymbol)
+
+
+@pytest.mark.parametrize("name", ["reason", "reserved"])
+async def test_set_ivar(client: DarwinClient, name: str) -> None:
+    # `reserved` is the last ivar NSException declares: the ivars of NSObject are listed after it
+    exception = await _create_exception(client)
+    value = await (await client.cf("second")).objc_call("retain")
+    await exception.set_ivar(name, value)
+    assert (
+        await exception._sym.getindex(next(ivar.offset for ivar in exception.ivars if ivar.name == name) // 8) == value
+    )
+    with pytest.raises(SettingIvarError):
+        await exception.set_ivar("no_such_ivar", value)
+
+
+async def test_index_access(client: DarwinClient) -> None:
+    async with client.safe_calloc(16) as buf:
+        symbol = buf.objc_symbol
+        await symbol.setindex(1, 5)
+        assert await symbol.getindex(1) == 5
+        assert await buf.getindex(1) == 5

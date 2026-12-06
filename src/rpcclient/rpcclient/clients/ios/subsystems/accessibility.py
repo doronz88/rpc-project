@@ -2,6 +2,7 @@ import dataclasses
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from enum import IntEnum, IntFlag
+from types import NoneType
 from typing import TYPE_CHECKING, Any, Generic
 from typing_extensions import Self
 
@@ -219,23 +220,23 @@ class AXElement(AbstractSymbol, ClientBound["IosClient[DarwinSymbolT_co]"], Gene
         assert result is not None
         return result
 
-    async def identifier(self) -> str:
+    async def identifier(self) -> str | None:
         """Return the element identifier.
 
         ```python
         p.accessibility.primary_app().first_element().identifier()
         ```
         """
-        return await (await self.objc_call("identifier")).py(str)
+        return await (await self.objc_call("identifier")).py((str, NoneType))
 
-    async def url(self) -> str:
+    async def url(self) -> str | None:
         """Return the element URL.
 
         ```python
         p.accessibility.primary_app().first_element().url()
         ```
         """
-        return await (await self.objc_call("url")).py(str)
+        return await (await self.objc_call("url")).py((str, NoneType))
 
     async def path(self) -> DarwinSymbolT_co:
         """Return the element path object.
@@ -265,25 +266,25 @@ class AXElement(AbstractSymbol, ClientBound["IosClient[DarwinSymbolT_co]"], Gene
             print(element.label())
         ```
         """
-        return await (await self.objc_call("label")).py(str)
+        return await (await self.objc_call("label")).py((str, NoneType))
 
-    async def value(self) -> str:
+    async def value(self) -> str | None:
         """Return the element value.
 
         ```python
         p.accessibility.primary_app().first_element().value()
         ```
         """
-        return await (await self.objc_call("value")).py(str)
+        return await (await self.objc_call("value")).py((str, NoneType))
 
-    async def bundle_identifier(self) -> str:
+    async def bundle_identifier(self) -> str | None:
         """Return the owning app bundle identifier.
 
         ```python
         p.accessibility.primary_app().bundle_identifier()
         ```
         """
-        return await (await self.objc_call("bundleId")).py(str)
+        return await (await self.objc_call("bundleId")).py((str, NoneType))
 
     async def pid(self) -> int:
         """Return the owning process ID.
@@ -292,16 +293,16 @@ class AXElement(AbstractSymbol, ClientBound["IosClient[DarwinSymbolT_co]"], Gene
         p.accessibility.primary_app().pid()
         ```
         """
-        return (await self.objc_call("pid")).c_uint16
+        return (await self.objc_call("pid")).c_int32
 
-    async def process_name(self) -> str:
+    async def process_name(self) -> str | None:
         """Return the owning process name.
 
         ```python
         p.accessibility.primary_app().process_name()
         ```
         """
-        return await (await self.objc_call("processName")).py(str)
+        return await (await self.objc_call("processName")).py((str, NoneType))
 
     async def screen_locked(self) -> bool:
         """Return True if the screen is locked.

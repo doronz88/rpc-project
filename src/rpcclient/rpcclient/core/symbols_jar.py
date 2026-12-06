@@ -25,6 +25,7 @@ class SymbolsJar(ClientBound["CoreClient[SymbolT_co]"], Generic[SymbolT_co]):
     p.symbols.strlen("hello")  # <DarwinSymbol: 0x5>
     p.symbols["strlen"]("hello")  # <DarwinSymbol: 0x5>
     p.symbols.my_buf = p.symbols.malloc(8)
+    p.symbols["my_buf"] = p.symbols.malloc(8)  # the same
     "my_buf" in p.symbols  # True
     del p.symbols.my_buf
     ```
@@ -67,6 +68,9 @@ class SymbolsJar(ClientBound["CoreClient[SymbolT_co]"], Generic[SymbolT_co]):
         return self._dict[key]
 
     def __getattr__(self, key: str) -> "SymbolT_co | LazySymbol[SymbolT_co]":
+        if key == "setindex":
+            # the console turns `jar[name] = value` into `jar.setindex(name, value)` if there is such an attribute
+            raise AttributeError(key)
         return self.__getitem__(key)
 
     def __setitem__(self, key: str, value: int) -> None:

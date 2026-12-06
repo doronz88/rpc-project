@@ -76,6 +76,8 @@ class ObjectiveCSymbol(AbstractDarwinSymbol, Generic[DarwinSymbolT_co]):
         """
         __class__._client.set(self, client)
         self._sym: DarwinSymbolT_co = client.symbol(value)
+        self.item_size: int = 8
+        self._offset: int = 0
         self.ivars: list[Ivar[DarwinSymbolT_co]] = []
         self.methods: list[Method[DarwinSymbolT_co]] = []
         self.properties: list[objc.Property] = []
@@ -259,7 +261,16 @@ class ObjectiveCSymbol(AbstractDarwinSymbol, Generic[DarwinSymbolT_co]):
     async def set_ivar(self: "ObjectiveCSymbol[DarwinSymbolT]", name: str, value: DarwinSymbolT) -> None:
         """Write `value` into the instance variable `name` of the object.
 
-        The object has to be loaded first (`reload()`). An unknown name raises `SettingIvarError`.
+        The object has to be loaded first (`reload()`). An unknown name raises `SettingIvarError`. The value is
+        written as it is: an object is not retained, and the one it replaces is not released.
+
+        ```python
+        NSException = p.objc_get_class("NSException")
+        e = NSException.exceptionWithName_reason_userInfo_(p.cf("name"), p.cf("first"), 0).objc_symbol
+        e.reload()
+        e.set_ivar("reason", p.cf("second"))
+        e.objc_call("reason").py()  # 'second'
+        ```
         """
         try:
             ivars = self.ivars
@@ -268,11 +279,11 @@ class ObjectiveCSymbol(AbstractDarwinSymbol, Generic[DarwinSymbolT_co]):
         except AttributeError as e:
             raise SettingIvarError from e
 
-        for i, ivar in enumerate(ivars):
+        for ivar in ivars:
             if ivar.name == name:
-                size = self.item_size
-                if i < len(self.ivars) - 1:
-                    size = ivars[i + 1].offset - ivar.offset
+                # the ivars are not listed by offset: the ones of the super classes come last
+                next_offset = min((other.offset for other in ivars if other.offset > ivar.offset), default=None)
+                size = self.item_size if next_offset is None else next_offset - ivar.offset
                 with self.change_item_size(size):
                     await self.setindex(ivar.offset // size, value)
                     ivar.value = value
@@ -421,7 +432,7 @@ class ObjectiveCSymbol(AbstractDarwinSymbol, Generic[DarwinSymbolT_co]):
     ) -> "ObjectiveCSymbol[DarwinSymbolT_co] | DarwinSymbolT_co | Any | BoundObjectiveCMethod[DarwinSymbolT_co]":
         """Get the member `name` (an ivar name, a property name or a selector) of the object.
 
-        An ivar gives its value, a property the result of calling its getter, and a method an object to call with
+        An ivar gives its value (as an `ObjectiveCSymbol` when it is an object), a property the result of calling its getter, and a method an object to call with
         the arguments. The object is loaded first if needed. Attribute access does the same, except for names that
         start with `_`: those are reachable only through `get()`. An unknown name raises `AttributeError`.
 

@@ -1,3 +1,4 @@
+import os
 import tempfile
 from pathlib import Path
 from stat import S_IMODE, S_ISFIFO
@@ -65,6 +66,42 @@ async def test_remove(client: SyncClient, tmp_path: RemotePath[SyncClient]) -> N
     await client.fs.touch(file)
     await client.fs.remove(file)
     assert not await client.fs.accessible(file)
+
+
+async def test_remove_recursive_force_missing(client: SyncClient, tmp_path: RemotePath[SyncClient]) -> None:
+    await client.fs.remove(tmp_path / "missing", recursive=True, force=True)
+    with pytest.raises(RpcFileNotFoundError):
+        await client.fs.remove(tmp_path / "missing", recursive=True)
+
+
+async def test_remove_recursive_symlinks(client: SyncClient, tmp_path: RemotePath[SyncClient]) -> None:
+    await client.fs.mkdir(tmp_path / "outside")
+    await client.fs.touch(tmp_path / "outside" / "keep")
+    await client.fs.mkdir(tmp_path / "tree" / "sub", parents=True)
+    await client.fs.touch(tmp_path / "tree" / "sub" / "file")
+    await client.fs.symlink("nowhere", tmp_path / "tree" / "dangling")
+    await client.fs.symlink("../outside", tmp_path / "tree" / "dirlink")
+
+    await client.fs.remove(tmp_path / "tree", recursive=True)
+
+    # the links are removed, not followed
+    assert await client.fs.listdir(tmp_path) == ["outside"]
+    assert await client.fs.listdir(tmp_path / "outside") == ["keep"]
+
+
+async def test_walk_dangling_symlink(client: SyncClient, tmp_path: RemotePath[SyncClient]) -> None:
+    await client.fs.symlink("nowhere", tmp_path / "dangling")
+    assert [entry async for entry in client.fs.walk(tmp_path)] == [(f"{tmp_path}", [], ["dangling"])]
+
+
+async def test_is_dir_is_file_unix_socket(client: SyncClient, tmp_path: RemotePath[SyncClient]) -> None:
+    path = tmp_path / "sock"
+    async with await client.network.unix_listen(str(path)):
+        assert not await path.is_dir()
+        assert not await path.is_file()
+        assert not await client.fs.is_file(path)
+    assert await tmp_path.is_dir()
+    assert not await tmp_path.is_file()
 
 
 async def test_mkdir(client: SyncClient, tmp_path: RemotePath[SyncClient]) -> None:
@@ -177,6 +214,22 @@ async def test_push_pull_dir(client: SyncClient, tmp_path: RemotePath[SyncClient
         await client.fs.push(local_dir, tmp_path, recursive=True)
         a = tmp_path / local_dir.name / "b"
         assert await a.exists()
+
+
+async def test_push_pull_dir_symlinks(client: SyncClient, tmp_path: RemotePath[SyncClient]) -> None:
+    source = tmp_path / "source"
+    await source.mkdir()
+    await client.fs.write_file(source / "hello.txt", b"hello")
+    await client.fs.symlink("hello.txt", source / "link")
+    with tempfile.TemporaryDirectory() as local_dir:
+        local = Path(local_dir) / "source"
+        # the second and third pulls find the link already there
+        for force in (False, True, False):
+            await client.fs.pull(source, local_dir, recursive=True, force=force)
+            assert os.readlink(local / "link") == "hello.txt"
+        for force in (False, True, False):
+            await client.fs.push(local, tmp_path / "pushed", recursive=True, force=force)
+            assert await client.fs.readlink(tmp_path / "pushed" / "source" / "link", absolute=False) == "hello.txt"
 
 
 async def test_scandir_sanity(client: SyncClient, tmp_path: RemotePath[SyncClient]) -> None:
@@ -344,3 +397,54 @@ async def test_statfs(client: DarwinClient, tmp_path: RemotePath[DarwinClient]) 
     assert vfs.f_blocks > 0
     assert vfs.f_mntonname.startswith("/")
     assert vfs.f_mntfromname
+
+
+async def test_walk_does_not_descend_into_symlinked_directories(
+    client: SyncClient, tmp_path: RemotePath[SyncClient]
+) -> None:
+    await client.fs.mkdir(tmp_path / "outside")
+    await client.fs.write_file(tmp_path / "outside" / "keep", b"")
+    await client.fs.mkdir(tmp_path / "tree")
+    await client.fs.symlink(tmp_path / "outside", tmp_path / "tree" / "link")
+    walked = [item async for item in client.fs.walk(tmp_path / "tree")]
+    assert walked == [(str(tmp_path / "tree"), ["link"], [])]
+    # so a recursive chmod stays inside the tree
+    before = (await client.fs.stat(tmp_path / "outside" / "keep")).st_mode
+    await client.fs.chmod(tmp_path / "tree", 0o700, recursive=True)
+    assert (await client.fs.stat(tmp_path / "outside" / "keep")).st_mode == before
+
+
+async def test_remote_path_remove_dangling_symlink(client: SyncClient, tmp_path: RemotePath[SyncClient]) -> None:
+    link = tmp_path / "dangling"
+    await client.fs.symlink(tmp_path / "missing", link)
+    await link.remove()
+    assert not await client.fs.listdir(tmp_path)
+    await link.remove()  # a missing path is not an error
+
+
+async def test_remote_path_derived_paths_stay_bound(client: SyncClient, tmp_path: RemotePath[SyncClient]) -> None:
+    path = tmp_path / "dir" / "file.txt"
+    await path.parent.mkdir()
+    await path.write_bytes(b"data")
+    derived = {
+        "parent": path.parent,
+        "parents[0]": path.parents[0],
+        "parents[-1]": path.parents[len(path.parents) - 1],
+        "with_name": path.with_name("other.txt"),
+        "with_suffix": path.with_suffix(".bin"),
+        "with_stem": path.with_stem("renamed"),
+        "relative_to": path.relative_to(tmp_path),
+        "joinpath": tmp_path.joinpath("dir", "file.txt"),
+    }
+    assert str(derived["parent"]) == f"{tmp_path}/dir"
+    assert str(derived["parents[-1]"]) == "/"
+    assert str(derived["with_name"]) == f"{tmp_path}/dir/other.txt"
+    assert str(derived["with_suffix"]) == f"{tmp_path}/dir/file.bin"
+    assert str(derived["with_stem"]) == f"{tmp_path}/dir/renamed.txt"
+    assert str(derived["relative_to"]) == "dir/file.txt"
+    for name, value in derived.items():
+        assert isinstance(value, RemotePath), name
+        # every one of them can talk to the target
+        assert isinstance(await value.exists(), bool), name
+    assert await derived["parent"].is_dir()
+    assert await derived["joinpath"].read_bytes() == b"data"

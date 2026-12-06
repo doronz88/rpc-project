@@ -184,12 +184,30 @@ class XPCDictionary(XPCObject[DarwinSymbolT_co]):
         await self._client.symbols.xpc_dictionary_set_uuid(self, key, value.bytes)
 
     async def set_dictionary(self, key: str, value: int) -> None:
-        """Set `key` to another XPC dictionary."""
-        await self._client.symbols.xpc_dictionary_set_dictionary(self, key, value)
+        """Set `key` to another XPC dictionary.
 
-    async def set_object(self, obj: XPCObject) -> None:
-        """Call `xpc_dictionary_set_object` with `obj`."""
-        await self._client.symbols.xpc_dictionary_set_object(self, obj)
+        ```python
+        d = p.xpc.create_xpc_dictionary()
+        sub = p.xpc.create_xpc_dictionary()
+        sub.set_string("k", "v")
+        d.set_dictionary("sub", sub)
+        d.get_dictionary("sub").get_string("k")  # 'v'
+        ```
+        """
+        await self._client.symbols.xpc_dictionary_set_value(self, key, value)
+
+    async def set_object(self, key: str, obj: XPCObject) -> None:
+        """Set `key` to any XPC object. Same as `set_value()`.
+
+        ```python
+        d = p.xpc.create_xpc_dictionary()
+        array = p.xpc.create_xpc_array()
+        array.set_data(b"hello")
+        d.set_object("items", array)
+        p.xpc.decode_xpc_object_using_cf_serialization(d.get_object("items"))  # [b'hello']
+        ```
+        """
+        await self._client.symbols.xpc_dictionary_set_value(self, key, obj)
 
     async def set_value(self, key: str, obj: XPCObject) -> None:
         """Set `key` to any XPC object (`xpc_dictionary_set_value`), e.g. another dictionary or an array.
@@ -263,20 +281,30 @@ class XPCDictionary(XPCObject[DarwinSymbolT_co]):
             )
 
     async def get_fd(self, key: str) -> int:
-        """Return a file descriptor for the one stored under `key`."""
-        return await self._client.symbols.xpc_dictionary_get_fd(self, key)
+        """Return a new file descriptor (`xpc_dictionary_dup_fd`) of the server process for the one stored under
+        `key`, or -1 if there is none. Close it when done.
 
-    async def get_uuid(self, key: str) -> str:
-        """Return the UUID stored under `key`: its raw bytes, read as a string (up to the first NUL byte).
+        ```python
+        fd = p.symbols.open("/etc/hosts", O_RDONLY)
+        d = p.xpc.create_xpc_dictionary()
+        d.set_fd("file", fd)
+        dup = d.get_fd("file")  # another descriptor of the same open file
+        p.symbols.close(dup)
+        ```
+        """
+        return (await self._client.symbols.xpc_dictionary_dup_fd(self, key)).c_int32
+
+    async def get_uuid(self, key: str) -> UUID:
+        """Return the UUID stored under `key`.
 
         ```python
         from uuid import UUID
         d = p.xpc.create_xpc_dictionary()
         d.set_uuid("id", UUID("12345678-1234-5678-1234-567812345678"))
-        d.get_uuid("id")
+        d.get_uuid("id")  # UUID('12345678-1234-5678-1234-567812345678')
         ```
         """
-        return await (await self._client.symbols.xpc_dictionary_get_uuid(self, key)).peek_str()
+        return UUID(bytes=await (await self._client.symbols.xpc_dictionary_get_uuid(self, key)).peek(16))
 
     async def get_dictionary(self, key: str) -> "XPCDictionary":
         """Return the dictionary stored under `key`.
@@ -292,8 +320,15 @@ class XPCDictionary(XPCObject[DarwinSymbolT_co]):
         return XPCDictionary(await self._client.symbols.xpc_dictionary_get_dictionary(self, key), self._client)
 
     async def get_object(self, key: str) -> XPCObject:
-        """Call `xpc_dictionary_get_object` for `key`."""
-        return XPCObject(await self._client.symbols.xpc_dictionary_get_object(self, key), self._client)
+        """Return the XPC object stored under `key`. Same as `get_value()`.
+
+        ```python
+        d = p.xpc.create_xpc_dictionary()
+        d.set_string("name", "value")
+        d.get_object("name").type() == p.symbols._xpc_type_string  # True
+        ```
+        """
+        return XPCObject(await self._client.symbols.xpc_dictionary_get_value(self, key), self._client)
 
     async def get_value(self, key: str) -> XPCObject:
         """Return the XPC object stored under `key` (`xpc_dictionary_get_value`). It equals 0 if there is no such key.

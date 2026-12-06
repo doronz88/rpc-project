@@ -38,10 +38,16 @@ class Duet(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_
     @cached_async_method
     async def DKSystemEventStreams_cls_cls(self) -> DarwinSymbolT_co:
         """Return the class of the `_DKSystemEventStreams` class object, whose methods name the system event streams."""
-        return await self._client.symbols.objc_getClass(await self.DKSystemEventStreams_cls.resolve())
+        return await self._client.symbols.object_getClass(await self.DKSystemEventStreams_cls.resolve())
 
     async def knowledge_store(self) -> "KnowledgeStoreDup[DarwinSymbolT_co]":
-        """Copy the on device knowledge store to a temp directory and open it read only."""
+        """Copy the on device knowledge store to a temp directory and open it read only.
+
+        ```python
+        async with await p.duet.knowledge_store() as store:
+            events = await store.query_events("/app/usage")
+        ```
+        """
         return await KnowledgeStoreDup.create(self._client)
 
     async def knowledge_store_xpc(self) -> "KnowledgeStoreXPC[DarwinSymbolT_co]":
@@ -64,6 +70,12 @@ class DKEvent(SymbolBound[DarwinSymbolT_co]):
     async def start(self) -> datetime:
         """Return the event's *start* timestamp.
 
+        ```python
+        async with await p.duet.knowledge_store() as store:
+            event = (await store.query_events("/app/usage"))[0]
+            print(await event.start())  # e.g. 2026-11-08 06:48:30
+        ```
+
         :returns: Event start time.
         """
         return await (await self.native.objc_call("startDate")).py(datetime)
@@ -72,21 +84,39 @@ class DKEvent(SymbolBound[DarwinSymbolT_co]):
     async def end(self) -> datetime:
         """Return the event's *end* timestamp (may equal *start*).
 
+        ```python
+        async with await p.duet.knowledge_store() as store:
+            event = (await store.query_events("/app/usage"))[0]
+            print(await event.end())  # e.g. 2026-11-08 06:48:55
+        ```
+
         :returns: Event end time.
         """
         return await (await self.native.objc_call("endDate")).py(datetime)
 
     @cached_async_method
-    async def metadata(self) -> str:
-        """Return the event's metadata dictionary, if present.
+    async def metadata(self) -> str | None:
+        """Return the description string of the event's metadata dictionary, if present.
 
-        :returns: Metadata mapping or `None` when absent.
+        ```python
+        async with await p.duet.knowledge_store() as store:
+            event = (await store.query_events("/app/usage"))[0]
+            print(await event.metadata())  # None, or a string such as '{\\n    key = value;\\n}'
+        ```
+
+        :returns: Description of the metadata dictionary or `None` when absent.
         """
-        return assert_cast(str, await (await self.native.objc_call("metadata")).get_cfdesc())
+        return assert_cast((str, type(None)), await (await self.native.objc_call("metadata")).get_cfdesc())
 
     @cached_async_method
     async def stream(self) -> str:
         """Return the name of the stream this event belongs to.
+
+        ```python
+        async with await p.duet.knowledge_store() as store:
+            event = (await store.query_events("/app/usage"))[0]
+            print(await event.stream())  # /app/usage
+        ```
 
         :returns: Stream name.
         """
@@ -96,6 +126,12 @@ class DKEvent(SymbolBound[DarwinSymbolT_co]):
     async def value(self) -> CfSerializable:
         """Return the primary value associated with the event.
 
+        ```python
+        async with await p.duet.knowledge_store() as store:
+            event = (await store.query_events("/app/usage"))[0]
+            print(await event.value())  # e.g. com.apple.Preferences
+        ```
+
         :returns: Stream specific value type.
         """
         return await (await (await self.native.objc_call("value")).objc_call("primaryValue")).py()
@@ -103,13 +139,19 @@ class DKEvent(SymbolBound[DarwinSymbolT_co]):
     async def description(self) -> str:
         """Pretty print the event for quick inspection.
 
+        ```python
+        async with await p.duet.knowledge_store() as store:
+            event = (await store.query_events("/app/usage"))[0]
+            print(await event.description())  # 'DKEvent - /app/usage', then its value, start, end and metadata
+        ```
+
         :returns: Formatted multi line string representation.
         """
         cls = type(self)
         output = f"DKEvent - {await cls.stream(self)}\n\n"
         output += f" value:\t{await cls.value(self)}\n"
         output += f" start:\t{await cls.start(self)}\n"
-        output += f" end:\t{await cls.end(self)}"
+        output += f" end:\t{await cls.end(self)}\n"
         output += f" metadata:\n{await cls.metadata(self)}"
         return output
 
@@ -133,7 +175,14 @@ class KnowledgeStoreContext(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic
 
     @staticmethod
     async def get_streams(client: "DarwinClient[DarwinSymbolT_co]") -> dict[str, DarwinSymbolT_co]:
-        """Return the system event streams by name: one for every method of `_DKSystemEventStreams`."""
+        """Return the system event streams by name: one for every method of `_DKSystemEventStreams`.
+
+        ```python
+        from rpcclient.clients.darwin.subsystems.duet import KnowledgeStoreContext
+        streams = KnowledgeStoreContext.get_streams(p)
+        sorted(streams)  # ['/activity/level', '/activity/level/feedback', '/airplay/prediction', ...]
+        ```
+        """
         streams = {}
 
         async with client.safe_malloc(8) as count:
@@ -153,6 +202,12 @@ class KnowledgeStoreContext(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic
     async def query_events(self, stream: str) -> list["DKEvent"]:
         """Retrieve all events for a single stream.
 
+        ```python
+        async with await p.duet.knowledge_store() as store:
+            for event in await store.query_events("/app/usage"):
+                print(await event.value(), await event.start())
+        ```
+
         :param stream: Stream identifier.
         :returns: List of events, empty when the stream has none.
         """
@@ -166,6 +221,12 @@ class KnowledgeStoreContext(Allocated["DarwinClient[DarwinSymbolT_co]"], Generic
 
     async def query_events_streams(self, streams: list[str] | None = None) -> dict[str, list["DKEvent"]]:
         """Query multiple streams at once.
+
+        ```python
+        async with await p.duet.knowledge_store() as store:
+            events = await store.query_events_streams(["/app/usage", "/device/isLocked"])
+            print({stream: len(stream_events) for stream, stream_events in events.items()})
+        ```
 
         :param streams: Specific streams to query. `None` queries all known streams.
         :returns: Mapping of stream name to event list (absent when stream empty).
@@ -263,7 +324,7 @@ class KnowledgeStoreDup(KnowledgeStoreContext[DarwinSymbolT_co]):
         return cls(
             client,
             await cls.get_streams(client),
-            knowledge_storage,
+            knowledge_store,
             tmp_dir,
         )
 
@@ -286,3 +347,6 @@ class KnowledgeStoreXPC(KnowledgeStoreContext[DarwinSymbolT_co]):
             await cls.get_streams(client),
             await client.duet.DKKnowledgeStore_cls.objc_call("knowledgeStore"),
         )
+
+    async def _deallocate(self) -> None:
+        """Nothing to release: `+knowledgeStore` returns an autoreleased object, which this does not own."""

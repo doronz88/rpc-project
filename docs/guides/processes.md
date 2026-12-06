@@ -75,7 +75,7 @@ proc.parent()            # the parent as a Process
 proc.children()          # the direct children, as Process objects
 proc.cwd()               # current working directory
 proc.start_time()        # datetime (arm64 only)
-proc.arguments()         # ['/sbin/launchd']
+proc.arguments()         # [], the arguments after argv[0]; proc.procargs2().argv holds all of argv
 proc.environ()           # {'PATH': '...', ...}
 proc.cdhash()            # bytes
 proc.entitlements()      # dict of the entitlements the kernel holds for it; {} if it has none
@@ -143,6 +143,11 @@ proc.backtraces()                # one Backtrace (with frames) per thread
 
 `t.set_state(state)` writes a register state: change the fields of what `get_state()` returned and pass it back.
 
+`threads()` returns control ports when `proc.task()` is obtainable and the process is not one of Apple's own
+binaries (`/bin/sleep`, the system apps of iOS). Otherwise the threads are read-only: `get_state()` works, but
+`set_state()` raises `BadReturnValueError`. The kernel does not allow setting the thread state of Apple's
+binaries: through a control port it would kill `rpcserver`'s worker instead of returning an error.
+
 ### Symbols, Mach ports and memory graphs
 
 ```python
@@ -200,8 +205,14 @@ A `ProcessSymbol` cannot be called. To run code, use a client connected to that 
 proc.kill()                      # SIGTERM by default
 proc.kill(SIGKILL)
 p.processes.kill(1234, SIGKILL)  # by pid
-p.processes.waitpid(result.pid)  # exit status; only for children of rpcserver, such as spawned ones
+p.processes.waitpid(pid, 1)      # WNOHANG: 0 while a child of rpcserver is still running
 ```
+
+`waitpid()` only works on children of `rpcserver`, and `rpcserver` reaps the children of
+`p.spawn(..., background=True)` itself. Their exit status is therefore normally lost: once such a child has
+exited, `waitpid()` raises `BadReturnValueError` (No child processes). A blocking `waitpid(pid)` still
+returns when the child exits, by raising that error, unless it happens to collect the status before
+`rpcserver` does. To get one, spawn in the foreground: the wait status is the `error` of the result.
 
 `proc.suspend()` freezes the whole process with `pid_suspend()` until `proc.resume()`. Unlike `SIGSTOP`, the
 parent is not notified. It needs `rpcserver` to run as root.

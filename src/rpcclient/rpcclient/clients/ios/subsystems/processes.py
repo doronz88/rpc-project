@@ -1,5 +1,6 @@
 import logging
 from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
 
 from rpcclient.clients.darwin._types import DarwinSymbolT_co
 from rpcclient.clients.darwin.subsystems.processes import DarwinProcesses, Process
@@ -7,10 +8,18 @@ from rpcclient.core.structs.consts import SIGKILL
 from rpcclient.exceptions import LaunchError
 
 
+if TYPE_CHECKING:
+    from rpcclient.clients.darwin.client import DarwinClient
+
 logger = logging.getLogger(__name__)
 
 
 class IosProcesses(DarwinProcesses[DarwinSymbolT_co]):
+    def __init__(self, client: "DarwinClient[DarwinSymbolT_co]") -> None:
+        """Initialize the iOS process subsystem."""
+        super().__init__(client)
+        client.load_framework_lazy("BackBoardServices")  # launch() needs its BKS* constants
+
     async def launch(
         self,
         bundle_id: str,
@@ -29,7 +38,6 @@ class IosProcesses(DarwinProcesses[DarwinSymbolT_co]):
         https://github.com/swigger/debugserver-ios/blob/master/inc/BackBoardServices.framework/Headers/BackBoardServices.h
 
         ```python
-        p.load_framework("BackBoardServices")
         proc = p.processes.launch("com.apple.Preferences")
         proc.path()  # '/Applications/Preferences.app/Preferences'
         p.processes.launch("com.example.app", disable_aslr=True, stdout="/tmp/app.out", stderr="/tmp/app.err")

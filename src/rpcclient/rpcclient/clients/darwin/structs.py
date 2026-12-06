@@ -6,7 +6,6 @@ from typing import Annotated, Any, NamedTuple
 
 from bytestruct import (
     CSTRING,
-    Aligned,
     Array,
     BinaryStruct,
     ByteReader,
@@ -1015,10 +1014,14 @@ class procargs2_t:
 
 
 def parse_procargs2(data: bytes) -> procargs2_t:
-    """Parse the KERN_PROCARGS2 buffer: argc, the executable path (padded to 4 bytes), argv, then the rest."""
+    """Parse the KERN_PROCARGS2 buffer: argc, the executable path, NUL padding, argv, then the rest."""
     reader = ByteReader(data)
     argc = reader.unpack_one(_U32)
-    executable = Aligned(4, CSTRING).read(reader)
+    executable = CSTRING.read(reader)
+    # the kernel pads the path to the pointer size of the process, counted from the start of its own string area
+    # and not from this buffer, so the padding is whatever NULs precede argv[0] (ps(1) skips it the same way)
+    rest = reader.read_all().lstrip(b"\x00")
+    reader = ByteReader(rest)
     argv = [CSTRING.read(reader) for _ in range(argc)]
     # whatever follows the last terminator isn't a string
     rest = reader.read_all().rpartition(b"\x00")[0]

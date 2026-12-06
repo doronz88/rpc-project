@@ -4,6 +4,7 @@ import ctypes
 import dataclasses
 import logging
 import os
+import struct
 import sys
 from collections.abc import AsyncGenerator, Callable, Coroutine, Iterable
 from contextlib import asynccontextmanager
@@ -468,7 +469,8 @@ class CoreClient(Generic[SymbolT_co], abc.ABC):
         if ret.HasField("arm_registers"):
             d0 = ret.arm_registers.d0
             if return_float32:
-                return ctypes.c_float(d0).value
+                # a float is returned in s0: the low 32 bits of the register that d0 was decoded from
+                return struct.unpack("<f", struct.pack("<d", d0)[:4])[0]
             if return_float64:
                 return d0
             if return_raw:

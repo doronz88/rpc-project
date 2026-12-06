@@ -1,13 +1,6 @@
-import struct
 from enum import IntEnum
-from typing import TYPE_CHECKING
 
 from rpcclient.core._types import ClientBound, ClientT_co
-from rpcclient.core.symbol import SymbolT_co
-
-
-if TYPE_CHECKING:
-    from rpcclient.core.client import CoreClient
 
 
 class CTL(IntEnum):
@@ -132,23 +125,11 @@ class Sysctl(ClientBound[ClientT_co]):
                         await self._client.raise_errno_exception("sysctl() failed")
                     return await oldp.peek(await oldenp.getindex(0))
 
-    async def set(
-        self: "Sysctl[CoreClient[SymbolT_co]]",
-        ctl: CTL,
-        kern: KERN,
-        oldp: SymbolT_co,
-        oldenp: SymbolT_co,
-        arg: int | None = None,
-    ) -> None:
-        """call sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen) on remote
-
-        `newp` is always NULL, so despite its name this reads: the value lands in `oldp`, whose size is in `oldenp`.
+    async def set(self, ctl: CTL, kern: KERN, value: bytes, arg: int | None = None) -> None:
+        """call sysctl(int *name, u_int namelen, NULL, NULL, void *newp, size_t newlen) on remote
 
         ```python
-        async with p.safe_malloc(64) as value, p.safe_malloc(8) as size:
-            await size.setindex(0, 64)
-            await p.sysctl.set(CTL.KERN, KERN.OSTYPE, value, size)
-            print(await value.peek_str())  # Darwin
+        p.sysctl.set(CTL.KERN, KERN.MAXFILESPERPROC, (10240).to_bytes(4, "little"))
         ```
         """
         namelen = 2
@@ -160,7 +141,7 @@ class Sysctl(ClientBound[ClientT_co]):
             if arg is not None:
                 await mib.setindex(2, int(arg))
                 namelen += 1
-            if await self._client.symbols.sysctl(mib, namelen, oldp, oldenp, 0, 0):
+            if await self._client.symbols.sysctl(mib, namelen, 0, 0, value, len(value)):
                 await self._client.raise_errno_exception("sysctl() failed")
 
     async def get_str_by_name(self, name: str) -> str:
@@ -177,9 +158,10 @@ class Sysctl(ClientBound[ClientT_co]):
 
         ```python
         p.sysctl.get_int_by_name("hw.ncpu")  # 6
+        p.sysctl.get_int_by_name("hw.pagesize")  # 16384, a 64-bit value
         ```
         """
-        return struct.unpack("<I", await self.get_by_name(name))[0]
+        return int.from_bytes(await self.get_by_name(name), "little")
 
     async def set_int_by_name(self, name: str, value: int) -> None:
         """equivalent of: sysctl <name> -w value
@@ -188,7 +170,8 @@ class Sysctl(ClientBound[ClientT_co]):
         p.sysctl.set_int_by_name("kern.maxfilesperproc", 10240)
         ```
         """
-        await self.set_by_name(name, struct.pack("<I", value))
+        size = 4 if -(2**31) <= value < 2**32 else 8
+        await self.set_by_name(name, value.to_bytes(size, "little", signed=value < 0))
 
     async def set_str_by_name(self, name: str, value: str) -> None:
         """equivalent of: sysctl <name> -w value

@@ -188,10 +188,19 @@ def test_parse_procargs2() -> None:
     assert parsed.environ_apple == ["A=1", "B=2"]
 
 
-def test_parse_procargs2_pads_executable_to_4_bytes() -> None:
-    # "/a" and its terminator take 3 bytes, so one byte of padding follows
-    parsed = parse_procargs2(struct.pack("<I", 1) + b"/a\x00\x00" + b"arg\x00")
-    assert (parsed.executable, parsed.argv, parsed.environ_apple) == ("/a", ["arg"], [])
+@pytest.mark.parametrize(
+    "padded_path",
+    [
+        b"/sbin/launchd\x00\x00\x00",  # as the kernel lays launchd out
+        b"/bin/sleep\x00\x00\x00\x00\x00\x00",  # /bin/sleep: six NULs, which is not a multiple of 4 from argc
+        b"/a\x00",
+    ],
+)
+def test_parse_procargs2_skips_the_padding_after_the_executable(padded_path: bytes) -> None:
+    # the path is padded to the pointer size, counted from the start of the kernel's string area
+    parsed = parse_procargs2(struct.pack("<I", 2) + padded_path + b"sleep\x001000\x00A=1\x00")
+    assert parsed.executable == padded_path.rstrip(b"\x00").decode()
+    assert (parsed.argv, parsed.environ_apple) == (["sleep", "1000"], ["A=1"])
 
 
 def _load_command(command: int, body: bytes) -> bytes:

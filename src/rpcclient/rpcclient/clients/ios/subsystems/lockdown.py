@@ -178,7 +178,7 @@ class Lockdown(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT
     async def add_pair_record(self, pair_record: dict, date: datetime, hostname: str | None = None) -> None:
         """Add a new pairing record and set its pairing date.
 
-        `pair_record` must contain `HostPrivateKey`, which is dropped before the record is written. The record
+        `HostPrivateKey`, if present, is dropped before the record is written (`pair_record` itself is left intact). The record
         is stored under the host ID of `hostname` (default: the local hostname).
 
         ```python
@@ -191,7 +191,7 @@ class Lockdown(ClientBound["IosClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT
         """
         pair_record = dict(pair_record)
         # remove private key from pair record before adding it
-        pair_record.pop("HostPrivateKey")
+        pair_record.pop("HostPrivateKey", None)
 
         host_id = self.get_host_id(hostname)
         await self._client.fs.write_file(
