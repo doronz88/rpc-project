@@ -1,16 +1,31 @@
 import asyncio
+import socket
 from collections.abc import AsyncGenerator
 from io import StringIO
-from pathlib import Path
+from pathlib import Path, PurePath
 from uuid import uuid4
 
 import pytest
 import pytest_asyncio
 
 from rpcclient.clients.darwin.client import DarwinClient
-from rpcclient.clients.darwin.subsystems.processes import SANDBOX_FILTER_PATH, Process, SharedMemoryFd
+from rpcclient.clients.darwin.structs import (
+    PROX_FDTYPE_SOCKET,
+    arm_thread_state64_t,
+    pbi_flags_t,
+    so_kind_t,
+    x86_thread_state64_t,
+)
+from rpcclient.clients.darwin.subsystems.processes import (
+    SANDBOX_FILTER_PATH,
+    FileFd,
+    Ipv4TcpFd,
+    Process,
+    SharedMemoryFd,
+)
 from rpcclient.clients.ios.client import IosClient
 from rpcclient.core.structs.consts import O_CREAT, O_RDWR, SIGKILL
+from rpcclient.core.subsystems.fs import RemotePath
 from rpcclient.exceptions import BadReturnValueError, LaunchError
 from rpcclient.transports import DEFAULT_PORT
 
@@ -159,3 +174,96 @@ async def test_launch_process(client: IosClient) -> None:
 async def test_launch_invalid_process(client: IosClient) -> None:
     with pytest.raises(LaunchError):
         await client.processes.launch("com.apple.cyber")
+
+
+@pytest.mark.darwin
+async def test_fds_describe_sockets_and_files(client: DarwinClient, tmp_path: RemotePath[DarwinClient]) -> None:
+    server = await client.processes.get_self()
+    path = str(tmp_path / "file")
+    # the test binds this one itself, so it has to be a path both sides resolve alike
+    unix_path = f"/tmp/{uuid4().hex}.sock"
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+    unix_listener = socket.socket(socket.AF_UNIX)
+    unix_listener.bind(unix_path)
+    unix_listener.listen(1)
+    try:
+        async with (
+            await client.fs.open(path, "w") as file,
+            await client.network.tcp_connect("127.0.0.1", port) as tcp,
+            await client.network.unix_connect(unix_path),
+        ):
+            accepted, (_, local_port) = listener.accept()
+            accepted.close()
+            fds = {fd.fd: fd for fd in await server.fds()}
+            file_fd, tcp_fd = fds[file.fd], fds[tcp.fd]
+            assert isinstance(file_fd, FileFd)
+            assert file_fd.path.endswith(path)
+            assert isinstance(tcp_fd, Ipv4TcpFd)
+            assert (tcp_fd.remote_address, tcp_fd.remote_port) == ("127.0.0.1", port)
+            assert (tcp_fd.local_address, tcp_fd.local_port) == ("127.0.0.1", local_port)
+            # a connected unix socket has no path of its own; the listener's is the peer address
+            unix = [struct for struct in await server.fd_structs() if struct.fd.proc_fdtype == PROX_FDTYPE_SOCKET]
+            assert any(
+                item.struct.psi.soi_kind == so_kind_t.SOCKINFO_UN
+                and item.struct.psi.soi_proto.unsi_caddr.ua_sun.sun_path == unix_path
+                for item in unix
+            )
+    finally:
+        listener.close()
+        unix_listener.close()
+        Path(unix_path).unlink()
+
+
+@pytest.mark.darwin
+async def test_task_info(client: DarwinClient) -> None:
+    server = await client.processes.get_self()
+    info = await server.task_all_info()
+    assert info.pbsd.pbi_pid == server.pid
+    assert info.pbsd.pbi_ppid == await server.ppid()
+    assert info.pbsd.pbi_comm.startswith("rpcserver")
+    assert pbi_flags_t.PROC_FLAG_LP64 in info.pbsd.pbi_flags
+    assert info.ptinfo.pti_threadnum == len(await server.threads())
+    vm_info = await server.task_vm_info()
+    assert vm_info.page_size in (0x1000, 0x4000)
+    assert 0 < vm_info.phys_footprint < vm_info.virtual_size
+
+
+@pytest.mark.darwin
+async def test_procargs2(client: DarwinClient) -> None:
+    server = await client.processes.get_self()
+    args = await server.procargs2()
+    assert args.argc == len(args.argv) >= 1
+    assert PurePath(args.executable).name == PurePath(await server.path() or "").name
+    assert args.environ_apple
+
+
+@pytest.mark.darwin
+async def test_thread_state(busy_process: Process) -> None:
+    await busy_process.suspend()
+    try:
+        state = await (await busy_process.threads())[0].get_state()
+    finally:
+        await busy_process.resume()
+    if isinstance(state, arm_thread_state64_t):
+        assert state.pc
+        assert state.sp
+        assert len(state.x) == 29
+    else:
+        assert isinstance(state, x86_thread_state64_t)
+        assert state.rip
+        assert state.rsp
+    assert type(state).parse(state.build()) == state
+
+
+@pytest.mark.darwin
+async def test_dl_info(client: DarwinClient) -> None:
+    malloc = await client.symbols.malloc.resolve()
+    info = await malloc.dl_info()
+    assert info.dli_sname == "malloc"
+    assert info.dli_fname.endswith("libsystem_malloc.dylib")
+    assert info.dli_saddr == malloc
+    assert info.dli_fbase < info.dli_saddr
+    assert await malloc.name() == "malloc"

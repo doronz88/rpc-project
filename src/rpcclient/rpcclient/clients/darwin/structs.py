@@ -146,6 +146,7 @@ class stat64(BinaryStruct):
     st_blksize: blksize_t  # optimal blocksize for I/O
     st_flags: Annotated[st_flags_t, u32]  # blocks allocated for file
     st_gen: u32  # user defined flags for file
+    st_lspare: i32
     st_qspare: Annotated[list[int], Array(i64, 2)]
 
     @property
@@ -602,11 +603,13 @@ class in_sockinfo_addr(BinaryStruct):
 @dataclass
 class in_sockinfo_v4(BinaryStruct):
     in4_tos: u_char
+    _pad1: Annotated[bytes, Bytes(3)] = field(default=bytes(3), init=False, repr=False)
 
 
 @dataclass
 class in_sockinfo_v6(BinaryStruct):
     in6_hlim: uint8_t
+    _pad1: Annotated[bytes, Bytes(3)] = field(default=bytes(3), init=False, repr=False)
     in6_cksum: i32
     in6_ifindex: u_short
     in6_hops: short
@@ -635,7 +638,7 @@ class in_sockinfo(BinaryStruct):
 @dataclass
 class tcp_sockinfo(BinaryStruct):
     tcpsi_ini: Annotated[in_sockinfo, Record(in_sockinfo)]
-    in_sockinfo: i32
+    tcpsi_state: i32
     tcpsi_timer: Annotated[list[int], Array(i32, TSI_T_NTIMERS)]
     tcpsi_mss: i32
     tcpsi_flags: uint32_t
@@ -673,6 +676,7 @@ class un_sockinfo(BinaryStruct):
     unsi_conn_pcb: uint64_t
     unsi_addr: Annotated[un_sockinfo_addr, Record(un_sockinfo_addr)]
     unsi_caddr: Annotated[un_sockinfo_addr, Record(un_sockinfo_addr)]
+    _pad1: Annotated[bytes, Bytes(2)] = field(default=bytes(2), init=False, repr=False)
 
 
 IF_NAMESIZE = 16
@@ -821,15 +825,16 @@ class vm_region_basic_info(BinaryStruct):
 
 @dataclass
 class vm_region_basic_info_64(BinaryStruct):
+    # the kernel packs this struct to 4 bytes, so `offset` isn't aligned to 8
     protection: vm_prot_t
     max_protection: vm_prot_t
     inheritance: vm_inherit_t
     shared: boolean_t
     reserved: boolean_t
-    _pad1: Annotated[bytes, Bytes(4)] = field(default=bytes(4), init=False, repr=False)
     offset: memory_object_offset_t
     behavior: vm_behavior_t
     user_wired_count: u16
+    _pad1: Annotated[bytes, Bytes(2)] = field(default=bytes(2), init=False, repr=False)
 
 
 VM_REGION_BASIC_INFO_COUNT_64 = vm_region_basic_info_64.SIZE // 4
