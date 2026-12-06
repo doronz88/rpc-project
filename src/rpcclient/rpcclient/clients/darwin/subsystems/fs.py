@@ -6,11 +6,15 @@ from construct import Container
 from rpcclient.clients.darwin._types import DarwinSymbolT_co
 from rpcclient.clients.darwin.structs import stat64, statfs64
 from rpcclient.core.subsystems.fs import Fs
+from rpcclient.exceptions import BadReturnValueError
 
 
 if TYPE_CHECKING:
     from rpcclient.clients.darwin.client import DarwinClient
     from rpcclient.clients.darwin.symbol import DarwinSymbol
+
+
+kSecCSRequirementInformation = 1 << 2  # the flag that makes the signing information carry entitlements
 
 
 async def do_stat(client: "DarwinClient[DarwinSymbol]", stat_name: str, filename: str | PurePath) -> Container:
@@ -73,6 +77,30 @@ class DarwinFs(Fs["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymbolT_co]):
             if await self._client.symbols.statfs64(path, buf) != 0:
                 await self._client.raise_errno_exception(f"statfs failed for: {path}")
             return await buf.parse(statfs64)
+
+    async def entitlements(self, path: str | PurePath) -> dict:
+        """Return the entitlements a binary or bundle is signed with ({} if it has none)."""
+        path = str(path)
+        symbols = self._client.symbols
+        url = await symbols.CFURLCreateFromFileSystemRepresentation(0, path, len(path.encode()), 0)
+        async with self._client.safe_calloc(16) as out:
+            try:
+                if status := (await symbols.SecStaticCodeCreateWithPath(url, 0, out)).c_int32:
+                    raise BadReturnValueError(f"SecStaticCodeCreateWithPath({path!r}) failed: {status}")
+                status = (
+                    await symbols.SecCodeCopySigningInformation(
+                        await out.getindex(0), kSecCSRequirementInformation, out + 8
+                    )
+                ).c_int32
+                if status:
+                    raise BadReturnValueError(f"SecCodeCopySigningInformation({path!r}) failed: {status}")
+                info = await out.getindex(1)
+                entitlements = await symbols.CFDictionaryGetValue(info, await self._client.cf("entitlements-dict"))
+                return await entitlements.py(dict) if entitlements else {}
+            finally:
+                for ref in (url, await out.getindex(0), await out.getindex(1)):
+                    if ref:
+                        await symbols.CFRelease(ref)
 
     async def chflags(self, path: str | PurePath, flags: int = 0) -> None:
         """Set BSD file flags on a remote path."""

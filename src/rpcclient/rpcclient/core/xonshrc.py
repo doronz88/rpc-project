@@ -342,7 +342,7 @@ class XonshRc:
         """
         view file entitlements
         """
-        return _pretty_json(run_in_loop(self.client.lief.get_entitlements(filename)))
+        return _pretty_json(run_in_loop(self.client.fs.entitlements(filename)))
 
     def _rpc_list_elements(self):
         """

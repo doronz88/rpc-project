@@ -8,7 +8,7 @@ from rpcclient.clients.darwin.client import DarwinClient
 from rpcclient.clients.darwin.consts import UF_IMMUTABLE
 from rpcclient.core.structs.consts import LOCK_EX, LOCK_NB, LOCK_UN
 from rpcclient.core.subsystems.fs import RemotePath
-from rpcclient.exceptions import RpcFileNotFoundError, RpcPermissionError
+from rpcclient.exceptions import BadReturnValueError, RpcFileNotFoundError, RpcPermissionError
 from tests._types import SyncClient
 
 
@@ -254,3 +254,11 @@ async def test_chflags(client: DarwinClient, tmp_path: RemotePath[DarwinClient])
     await client.fs.chflags(file, 0)
     # verify removal succeeds
     await client.fs.remove(file)
+
+
+@pytest.mark.darwin
+async def test_entitlements(client: DarwinClient, tmp_path: RemotePath[DarwinClient]) -> None:
+    assert await client.fs.entitlements("/usr/libexec/trustd")
+    assert await client.fs.entitlements("/bin/ls") == {}
+    with pytest.raises(BadReturnValueError):
+        await client.fs.entitlements(tmp_path / "missing")
