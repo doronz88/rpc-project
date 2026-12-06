@@ -45,6 +45,7 @@ class Bluetooth(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSym
     async def address(self) -> str | None:
         addr = await (await (await self._get_bluetooth_manager()).objc_call("localAddress")).py()
         assert addr is None or isinstance(addr, str)
+        return addr
 
     async def connected(self) -> bool:
         return bool(await (await self._get_bluetooth_manager()).objc_call("connected"))

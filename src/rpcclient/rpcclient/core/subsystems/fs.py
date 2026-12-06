@@ -70,7 +70,7 @@ class DirEntry(ClientBound[ClientT_co]):
 
     def inode(self):
         """Return inode of the entry; cached per entry."""
-        return self._entry.d_ino
+        return self._entry.d_inode
 
     async def is_dir(self, *, follow_symlinks=True) -> bool:
         """Return True if the entry is a directory; cached per entry."""

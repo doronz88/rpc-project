@@ -48,7 +48,7 @@ class Location(ClientBound["DarwinClient[DarwinSymbolT_co]"], Generic[DarwinSymb
 
     async def authorization_status(self) -> CLAuthorizationStatus:
         """authorization status for current server process of accessing location services"""
-        return CLAuthorizationStatus((await self._get_location_manager()).objc_call("authorizationStatus"))
+        return CLAuthorizationStatus(await (await self._get_location_manager()).objc_call("authorizationStatus"))
 
     async def last_sample(self) -> dict | None:
         """last taken location sample (or None if there isn't any)"""

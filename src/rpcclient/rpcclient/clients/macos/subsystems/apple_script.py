@@ -27,7 +27,7 @@ class AppleScript(ClientBound["MacosClient[DarwinSymbolT_co]"], Generic[DarwinSy
             ).objc_call("initWithSource:", await self._client.cf(script))
             await apple_script.objc_call("executeAndReturnError:", error)
             if await error.getindex(0):
-                raise RpcAppleScriptError((await (await error.getindex(0)).objc_call("description")).py())
+                raise RpcAppleScriptError(await (await (await error.getindex(0)).objc_call("description")).py())
             await apple_script.objc_call("release")
 
     async def say(self, message: str, voice: str | None = None) -> None:
