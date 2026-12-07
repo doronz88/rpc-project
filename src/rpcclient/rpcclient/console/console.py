@@ -173,6 +173,7 @@ class Console:
         ipython_config.InteractiveShellApp.extensions = [
             "smart_await",
             "rpcclient.console.extensions.events",
+            "rpcclient.console.extensions.docstrings",
             "rpcclient.console.extensions.keybindings",
         ]
         if (startup_files is not None) and (len(startup_files) > 0):
