@@ -73,3 +73,53 @@ def test_api_constants_have_every_subsystem_enum() -> None:
     constants = api_constants()
     assert expected
     assert {name: constants.get(name) for name in expected} == expected
+
+
+def _every_docstring() -> list[str]:
+    import importlib
+    import inspect
+    import pkgutil
+
+    from rpcclient import clients
+
+    docs = set()
+    for module_info in pkgutil.walk_packages(clients.__path__, "rpcclient.clients."):
+        module = importlib.import_module(module_info.name)
+        for _, cls in inspect.getmembers(module, inspect.isclass):
+            docs.update(inspect.getdoc(member) or "" for member in (cls, *vars(cls).values()))
+    return sorted(docs - {""})
+
+
+def test_docstring_highlight_colors_examples_and_loses_no_text() -> None:
+    import re
+
+    from rpcclient.console.extensions.docstrings import highlight
+
+    docs = _every_docstring()
+    assert any("```python" in doc for doc in docs)
+    for doc in docs:
+        assert highlight(doc, "nocolor") == doc
+        colored = highlight(doc, "linux")
+        assert re.sub(r"\x1b\[[\d;]*m", "", colored) == doc
+    for colors in ("linux", "neutral", "lightbg"):
+        assert 'f("a")' not in highlight('example:\n\n```python\nf("a")\n```', colors)
+
+
+def test_question_mark_shows_highlighted_docstring(capsys) -> None:
+    from IPython.testing.globalipapp import get_ipython
+
+    from rpcclient.console.extensions.docstrings import load_ipython_extension
+    from rpcclient.core.subsystems.fs import Fs
+
+    shell = get_ipython()
+    assert shell is not None
+    info = shell.inspector.info
+    shell.colors = "linux"
+    try:
+        load_ipython_extension(shell)
+        shell.user_ns["Fs"] = Fs
+        shell.run_line_magic("pinfo", "Fs.remove")
+    finally:
+        shell.inspector.info = info
+    out = capsys.readouterr().out
+    assert "\x1b[" in out.split("```")[1]
