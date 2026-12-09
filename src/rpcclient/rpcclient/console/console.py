@@ -5,8 +5,8 @@ from enum import Enum
 from types import ModuleType
 from typing import Any
 
-import click
 import IPython
+import typer
 from IPython import get_ipython
 from traitlets.config import Config
 
@@ -65,7 +65,7 @@ class HelpSnippet:
     description: str
 
     def __str__(self) -> str:
-        return click.style(self.key.ljust(8), bold=True, fg="magenta") + click.style(self.description, bold=True)
+        return typer.style(self.key.ljust(8), bold=True, fg="magenta") + typer.style(self.description, bold=True)
 
 
 @dataclasses.dataclass
@@ -87,27 +87,27 @@ class ConsoleContext:
 
 def echo_info(msg: str) -> None:
     """Print an informational message in cyan."""
-    click.secho(msg, fg="cyan")
+    typer.secho(msg, fg="cyan")
 
 
 def echo_warn(msg: str) -> None:
     """Print a warning message in yellow."""
-    click.secho(f"⚠ {msg}", fg="yellow")
+    typer.secho(f"⚠ {msg}", fg="yellow")
 
 
 def echo_error(msg: str) -> None:
     """Print an error message in red."""
-    click.secho(f"✖ {msg}", fg="red", err=True)
+    typer.secho(f"✖ {msg}", fg="red", err=True)
 
 
 def echo_success(msg: str) -> None:
     """Print a success message in green."""
-    click.secho(f"✔ {msg}", fg="green")
+    typer.secho(f"✔ {msg}", fg="green")
 
 
 def echo_heading(msg: str) -> None:
     """Print a highlighted heading."""
-    click.secho(msg, fg="magenta", bold=True)
+    typer.secho(msg, fg="magenta", bold=True)
 
 
 class Console:
@@ -155,7 +155,7 @@ class Console:
         self,
         additional_namespace: dict | None = None,
         switch_cid: int | None = None,
-        startup_files: tuple[str] | None = None,
+        startup_files: tuple[str, ...] | None = None,
     ) -> None:
         """Launch the IPython shell with custom config and extensions."""
         sys.argv = ["a"]
@@ -183,13 +183,13 @@ class Console:
         if additional_namespace is not None:
             namespace.update(additional_namespace)
 
-        click.secho("RpcClient has been successfully loaded! 😎", bold=True)
-        click.secho("Usage:", bold=True)
+        typer.secho("RpcClient has been successfully loaded! 😎", bold=True)
+        typer.secho("Usage:", bold=True)
         self.show_help()
-        click.echo(click.style("Have a nice flight ✈️! Starting an IPython shell...", bold=True))
+        typer.echo(typer.style("Have a nice flight ✈️! Starting an IPython shell...", bold=True))
 
         if (startup_files is not None) and (len(startup_files) > 0):
-            click.secho(f"Detected Startup files to be run: {startup_files}", bold=True)
+            typer.secho(f"Detected Startup files to be run: {startup_files}", bold=True)
 
         try:
             IPython.start_ipython(config=ipython_config, user_ns=namespace)
@@ -291,7 +291,7 @@ class Console:
             help_snippets.append(HelpSnippet(key=keybinding.key.upper(), description=keybinding.description))
 
         for help_snippet in help_snippets:
-            click.echo(help_snippet)
+            typer.echo(help_snippet)
 
     def toggle_auto_switch(self, *_: Any) -> None:
         """Toggle the auto-switch behavior on client creation."""
@@ -311,7 +311,7 @@ class Console:
 
     def show_contexts(self, *_: Any) -> None:
         """List active contexts in a human-readable form."""
-        click.echo("\n".join([str(ctx.p) for _, ctx in self.contexts.items()]))
+        typer.echo("\n".join([str(ctx.p) for _, ctx in self.contexts.items()]))
 
     @staticmethod
     def _comment_input_and_execute(event: Any):

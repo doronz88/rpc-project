@@ -3,8 +3,8 @@ from collections.abc import Callable, Coroutine
 from functools import wraps
 from typing import Any, TypeVar, cast
 
-import click
 import inquirer3
+import typer
 from inquirer3.themes import GreenPassion
 
 
@@ -36,13 +36,13 @@ def prompt_selection(choices: list[Any], message: str, idx: bool = False) -> Any
     :param choices: iterable of options to present.
     :param message: prompt message shown to the user.
     :param idx: when True, return the index of the selected item; otherwise return the item itself.
-    :raises click.ClickException: if the user cancels the prompt (Ctrl-C).
+    :raises typer.Abort: if the user cancels the prompt (Ctrl-C).
     """
     question = [inquirer3.List("selection", message=message, choices=choices, carousel=True)]
     try:
         result = inquirer3.prompt(question, theme=GreenPassion(), raise_keyboard_interrupt=True)
     except KeyboardInterrupt as e:
-        raise click.ClickException("No selection was made") from e
+        raise typer.Abort() from e
     return result["selection"] if not idx else choices.index(result["selection"])
 
 
