@@ -45,11 +45,10 @@ BindHostOption = Annotated[str, typer.Option("--host", help="local interface to 
 ReadonlyOption = Annotated[bool, typer.Option("--readonly", help="expose the path read-only")]
 _BIND_PORT_HELP = "local TCP port (0 picks a free port)"
 
-# keep the plain tracebacks the CLI always had
-_TYPER_SETTINGS = {"add_completion": False, "pretty_exceptions_enable": False}
-rpcclient = typer.Typer(**_TYPER_SETTINGS)
-rpclocal = typer.Typer(**_TYPER_SETTINGS)
-rpcdav = typer.Typer(**_TYPER_SETTINGS)
+# pretty_exceptions_enable=False: keep the plain tracebacks the CLI always had
+rpcclient = typer.Typer(add_completion=False, pretty_exceptions_enable=False)
+rpclocal = typer.Typer(add_completion=False, pretty_exceptions_enable=False)
+rpcdav = typer.Typer(add_completion=False, pretty_exceptions_enable=False)
 
 
 @rpclocal.command()
