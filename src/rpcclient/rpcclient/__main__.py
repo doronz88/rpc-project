@@ -58,7 +58,21 @@ async def _connect_client(
     return client
 
 
-@click.group(invoke_without_command=True)
+class _HostnameFirstGroup(click.Group):
+    """Accept the group's options after HOSTNAME too (`rpcclient host -p 5910`)."""
+
+    def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        if args and not args[0].startswith("-"):
+            hostname, rest = args[0], args[1:]
+            # Group parsing stops at the first positional, which tells where the leading options end.
+            # The trailing hostname guarantees the HOSTNAME argument always consumes exactly one item.
+            _, remaining, _ = self.make_parser(ctx).parse_args([*rest, hostname])
+            leading = len(rest) - len(remaining)
+            args = [*rest[:leading], hostname, *rest[leading:]]
+        return super().parse_args(ctx, args)
+
+
+@click.group(cls=_HostnameFirstGroup, invoke_without_command=True)
 @click.argument("hostname", required=False)
 @click.option("-p", "--port", type=click.INT, default=DEFAULT_PORT, help="TCP port to connect to")
 @click.option("-r", "--rebind-symbols", is_flag=True, help="reload all symbols upon connection")

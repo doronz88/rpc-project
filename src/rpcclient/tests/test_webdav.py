@@ -310,3 +310,20 @@ async def test_move_renames_file(client: Client, tmp_path) -> None:
 
     assert not await (tmp_path / "before.txt").exists()
     assert await client.fs.read_file(tmp_path / "after.txt") == b"content"
+
+
+@pytest.mark.parametrize(
+    "args, hostname, port, subcommand_args",
+    [
+        (["host", "-p", "5911"], "host", 5911, []),
+        (["-p", "5911", "host"], "host", 5911, []),
+        (["host", "-p", "5911", "-r", "webdav", "--port", "80"], "host", 5911, ["--port", "80"]),
+        (["host", "webdav", "--port", "80"], "host", 5910, ["--port", "80"]),
+        ([], None, 5910, []),
+    ],
+)
+def test_cli_accepts_options_after_hostname(args, hostname, port, subcommand_args) -> None:
+    from rpcclient.__main__ import rpcclient
+
+    with rpcclient.make_context("rpcclient", list(args)) as ctx:
+        assert (ctx.params["hostname"], ctx.params["port"], ctx.args) == (hostname, port, subcommand_args)
