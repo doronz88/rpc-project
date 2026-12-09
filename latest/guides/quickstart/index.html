@@ -1131,17 +1131,26 @@ connect later from the console):</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>rpclocal
 </code></pre></div>
 <p>Full usage:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>Usage: rpcclient [OPTIONS] [HOSTNAME]
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a> Usage: rpcclient [OPTIONS] [HOSTNAME] COMMAND [ARGS]...
 <a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>
-<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>  Start the console. If HOSTNAME is provided, connect immediately. Otherwise,
-<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>  start without a connection. You can connect later from the console.
-<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>
-<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>Options:
-<a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a>  -p, --port INTEGER        TCP port to connect to
-<a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a>  -r, --rebind-symbols      reload all symbols upon connection
-<a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a>  -l, --load-all-libraries  load all libraries
-<a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a>  -f, --startup-files PATH  File(s) (python) to run on session start. Repeatable.
-<a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a>  --help                    Show this message and exit.
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a> Start the console. If HOSTNAME is provided, connect immediately. Otherwise, start without a
+<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a> connection. You can connect later from the console. Provide a subcommand (e.g. `webdav`) to run it
+<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a> against HOSTNAME instead of the console.
+<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>
+<a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a>╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
+<a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a>│   [HOSTNAME]      &lt;str&gt;                                                                          │
+<a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a>╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+<a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a>╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+<a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a>│ --port                -p      &lt;int&gt;   TCP port to connect to [default: 5910]                     │
+<a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a>│ --rebind-symbols      -r              reload all symbols upon connection                         │
+<a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a>│ --load-all-libraries  -l              load all libraries                                         │
+<a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a>│ --startup-files       -f      &lt;path&gt;  File(s) (python) to run on session start. Multiple files   │
+<a id="__codelineno-3-15" name="__codelineno-3-15" href="#__codelineno-3-15"></a>│                                       can be provided.                                           │
+<a id="__codelineno-3-16" name="__codelineno-3-16" href="#__codelineno-3-16"></a>│ --help                                Show this message and exit.                                │
+<a id="__codelineno-3-17" name="__codelineno-3-17" href="#__codelineno-3-17"></a>╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+<a id="__codelineno-3-18" name="__codelineno-3-18" href="#__codelineno-3-18"></a>╭─ Commands ───────────────────────────────────────────────────────────────────────────────────────╮
+<a id="__codelineno-3-19" name="__codelineno-3-19" href="#__codelineno-3-19"></a>│ webdav  Serve a remote PATH (default: /) over WebDAV for local mounting.                         │
+<a id="__codelineno-3-20" name="__codelineno-3-20" href="#__codelineno-3-20"></a>╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 </code></pre></div>
 <div class="admonition note">
 <p class="admonition-title">Connecting to a jailbroken iOS device</p>
