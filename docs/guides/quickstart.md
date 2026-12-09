@@ -30,17 +30,26 @@ rpclocal
 Full usage:
 
 ```none
-Usage: rpcclient [OPTIONS] [HOSTNAME]
+ Usage: rpcclient [OPTIONS] [HOSTNAME] COMMAND [ARGS]...
 
-  Start the console. If HOSTNAME is provided, connect immediately. Otherwise,
-  start without a connection. You can connect later from the console.
+ Start the console. If HOSTNAME is provided, connect immediately. Otherwise, start without a
+ connection. You can connect later from the console. Provide a subcommand (e.g. `webdav`) to run it
+ against HOSTNAME instead of the console.
 
-Options:
-  -p, --port INTEGER        TCP port to connect to
-  -r, --rebind-symbols      reload all symbols upon connection
-  -l, --load-all-libraries  load all libraries
-  -f, --startup-files PATH  File(s) (python) to run on session start. Repeatable.
-  --help                    Show this message and exit.
+╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
+│   [HOSTNAME]      <str>                                                                          │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --port                -p      <int>   TCP port to connect to [default: 5910]                     │
+│ --rebind-symbols      -r              reload all symbols upon connection                         │
+│ --load-all-libraries  -l              load all libraries                                         │
+│ --startup-files       -f      <path>  File(s) (python) to run on session start. Multiple files   │
+│                                       can be provided.                                           │
+│ --help                                Show this message and exit.                                │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Commands ───────────────────────────────────────────────────────────────────────────────────────╮
+│ webdav  Serve a remote PATH (default: /) over WebDAV for local mounting.                         │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
 !!! note "Connecting to a jailbroken iOS device"

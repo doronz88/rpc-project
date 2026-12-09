@@ -3,9 +3,10 @@ import os
 from contextlib import suppress
 from typing import Any, cast
 
-import click
 import httpx
 import pytest
+import typer
+from typer.core import TyperArgument, TyperCommand, TyperGroup
 
 from tests._types import Client
 
@@ -52,17 +53,19 @@ async def test_wait_for_disconnect_detects_idle_disconnect_via_heartbeat(monkeyp
 def test_webdav_cli_subcommand_registered() -> None:
     from rpcclient.__main__ import rpcclient
 
-    assert isinstance(rpcclient, click.Group)
-    assert "webdav" in rpcclient.commands
-    option_names = {param.name for param in rpcclient.commands["webdav"].params}
+    group = typer.main.get_command(rpcclient)
+    assert isinstance(group, TyperGroup)
+    assert "webdav" in group.commands
+    option_names = {param.name for param in group.commands["webdav"].params}
     assert "mount" in option_names
 
 
 def test_rpcdav_cli_command_registered() -> None:
     from rpcclient.__main__ import rpcdav
 
-    assert isinstance(rpcdav, click.Command)
-    param_names = {param.name for param in rpcdav.params}
+    command = typer.main.get_command(rpcdav)
+    assert isinstance(command, TyperCommand)
+    param_names = {param.name for param in command.params}
     assert "hostname" in param_names
     assert "mount" in param_names
 
@@ -70,9 +73,10 @@ def test_rpcdav_cli_command_registered() -> None:
 def test_served_path_is_positional_argument() -> None:
     from rpcclient.__main__ import rpcclient, rpcdav
 
-    for command in (rpcdav, rpcclient.commands["webdav"]):
+    webdav = cast("TyperGroup", typer.main.get_command(rpcclient)).commands["webdav"]
+    for command in (typer.main.get_command(rpcdav), webdav):
         path_param = next(param for param in command.params if param.name == "path")
-        assert isinstance(path_param, click.Argument)
+        assert isinstance(path_param, TyperArgument)
 
 
 def test_mount_requires_mount_tool(monkeypatch) -> None:
@@ -83,7 +87,7 @@ def test_mount_requires_mount_tool(monkeypatch) -> None:
     monkeypatch.setattr(shutil, "which", lambda name: None)
 
     # --mount on a host without any mount tool must fail early, before connecting
-    with pytest.raises(click.UsageError):
+    with pytest.raises(typer.BadParameter):
         cli._require_mount_tool(mount=True)
 
     # without --mount the missing tool is irrelevant

@@ -1,8 +1,10 @@
 import asyncio
 import logging
+from pathlib import Path
+from typing import Annotated
 
-import click
 import coloredlogs
+import typer
 
 from rpcclient.client_manager import ClientManager
 from rpcclient.clients.darwin.client import DarwinClient
@@ -22,18 +24,35 @@ coloredlogs.install(level=logging.DEBUG)
 
 disable_loggers()
 
-startup_files_option = click.option(
-    "-f",
-    "--startup-files",
-    type=click.Path(exists=True),
-    multiple=True,
-    help="File(s) (python) to run on session start. Multiple files can be provided.",
-)
+HostnameArgument = Annotated[str, typer.Argument(metavar="HOSTNAME")]
+PathArgument = Annotated[str, typer.Argument(metavar="[PATH]")]
+PortOption = Annotated[int, typer.Option("-p", "--port", help="TCP port to connect to")]
+RebindSymbolsOption = Annotated[bool, typer.Option("-r", "--rebind-symbols", help="reload all symbols upon connection")]
+LoadAllLibrariesOption = Annotated[bool, typer.Option("-l", "--load-all-libraries", help="load all libraries")]
+StartupFilesOption = Annotated[
+    list[Path] | None,
+    typer.Option(
+        "-f",
+        "--startup-files",
+        exists=True,
+        help="File(s) (python) to run on session start. Multiple files can be provided.",
+    ),
+]
+MountOption = Annotated[
+    bool, typer.Option("--mount", help="mount the served path locally and reveal it in your file manager")
+]
+BindHostOption = Annotated[str, typer.Option("--host", help="local interface to bind")]
+ReadonlyOption = Annotated[bool, typer.Option("--readonly", help="expose the path read-only")]
+_BIND_PORT_HELP = "local TCP port (0 picks a free port)"
+
+# pretty_exceptions_enable=False: keep the plain tracebacks the CLI always had
+rpcclient = typer.Typer(add_completion=False, pretty_exceptions_enable=False)
+rpclocal = typer.Typer(add_completion=False, pretty_exceptions_enable=False)
+rpcdav = typer.Typer(add_completion=False, pretty_exceptions_enable=False)
 
 
-@click.command()
-@startup_files_option
-def rpclocal(startup_files: tuple[str]) -> None:
+@rpclocal.command()
+def _rpclocal(startup_files: StartupFilesOption = None) -> None:
     """connect to a local machine"""
     manager = ClientManager()
 
@@ -43,7 +62,7 @@ def rpclocal(startup_files: tuple[str]) -> None:
 
     cid = run_in_loop(_connect())
 
-    Console(manager).interactive(switch_cid=cid, startup_files=startup_files)
+    Console(manager).interactive(switch_cid=cid, startup_files=tuple(map(str, startup_files or ())))
 
 
 async def _connect_client(
@@ -58,21 +77,15 @@ async def _connect_client(
     return client
 
 
-@click.group(invoke_without_command=True)
-@click.argument("hostname", required=False)
-@click.option("-p", "--port", type=click.INT, default=DEFAULT_PORT, help="TCP port to connect to")
-@click.option("-r", "--rebind-symbols", is_flag=True, help="reload all symbols upon connection")
-@click.option("-l", "--load-all-libraries", is_flag=True, help="load all libraries")
-@startup_files_option
-@click.pass_context
-def rpcclient(
-    ctx: click.Context,
-    hostname: str | None,
-    port: int,
-    rebind_symbols: bool,
-    load_all_libraries: bool,
-    startup_files: tuple[str],
-):
+@rpcclient.callback(invoke_without_command=True)
+def _rpcclient(
+    ctx: typer.Context,
+    hostname: Annotated[str | None, typer.Argument(metavar="[HOSTNAME]")] = None,
+    port: PortOption = DEFAULT_PORT,
+    rebind_symbols: RebindSymbolsOption = False,
+    load_all_libraries: LoadAllLibrariesOption = False,
+    startup_files: StartupFilesOption = None,
+) -> None:
     """
     Start the console.
     If HOSTNAME is provided, connect immediately.
@@ -97,7 +110,7 @@ def rpcclient(
         client = run_in_loop(_connect_client(manager, hostname, port, rebind_symbols, load_all_libraries))
         cid = client.id
 
-    Console(manager).interactive(switch_cid=cid, startup_files=startup_files)
+    Console(manager).interactive(switch_cid=cid, startup_files=tuple(map(str, startup_files or ())))
 
 
 _DISCONNECT_HEARTBEAT_INTERVAL = 5.0
@@ -127,9 +140,9 @@ async def _wait_for_disconnect(client: CoreClient) -> None:
 def _require_mount_tool(mount: bool) -> None:
     """Fail early if ``--mount`` was requested but no WebDAV mount tool is available on this host."""
     if mount and not webdav_mount_supported():
-        raise click.UsageError(
-            "--mount is unavailable: no supported WebDAV mount tool found "
-            "(mount_webdav on macOS, net on Windows, gio on Linux)"
+        raise typer.BadParameter(
+            "unavailable: no supported WebDAV mount tool found (mount_webdav on macOS, net on Windows, gio on Linux)",
+            param_hint="--mount",
         )
 
 
@@ -155,19 +168,19 @@ def _serve_webdav(
         return client, server, mounted
 
     client, server, mounted = run_in_loop(_setup())
-    click.echo(f"WebDAV server serving {path!r} at {server.url}")
+    typer.echo(f"WebDAV server serving {path!r} at {server.url}")
     if mounted is not None:
         run_in_loop(reveal_in_file_manager(mounted.reveal_target))
-        click.echo(f"Mounted; revealed {mounted.reveal_target}")
+        typer.echo(f"Mounted; revealed {mounted.reveal_target}")
     else:
         if mount:
-            click.echo("Automatic mount is unavailable on this host; open the URL below in your file manager.")
-        click.echo(f"Open this WebDAV URL in your file manager: {server.url}")
-    click.echo("Press Ctrl-C to stop.")
+            typer.echo("Automatic mount is unavailable on this host; open the URL below in your file manager.")
+        typer.echo(f"Open this WebDAV URL in your file manager: {server.url}")
+    typer.echo("Press Ctrl-C to stop.")
 
     try:
         run_in_loop(_wait_for_disconnect(client))
-        click.echo(f"Connection to {hostname} lost; stopping.")
+        typer.echo(f"Connection to {hostname} lost; stopping.")
     except KeyboardInterrupt:
         pass
     finally:
@@ -179,21 +192,22 @@ def _serve_webdav(
             await client.close()
 
         run_in_loop(_teardown())
-        click.echo("stopped.")
+        typer.echo("stopped.")
 
 
 @rpcclient.command()
-@click.argument("path", required=False, default="/")
-@click.option("--mount", is_flag=True, help="mount the served path locally and reveal it in your file manager")
-@click.option("--host", "bind_host", default="127.0.0.1", help="local interface to bind")
-@click.option("--port", "bind_port", type=click.INT, default=0, help="local TCP port (0 picks a free port)")
-@click.option("--readonly", is_flag=True, help="expose the path read-only")
-@click.pass_context
-def webdav(ctx: click.Context, path: str, mount: bool, bind_host: str, bind_port: int, readonly: bool) -> None:
+def webdav(
+    ctx: typer.Context,
+    path: PathArgument = "/",
+    mount: MountOption = False,
+    bind_host: BindHostOption = "127.0.0.1",
+    bind_port: Annotated[int, typer.Option("--port", help=_BIND_PORT_HELP)] = 0,
+    readonly: ReadonlyOption = False,
+) -> None:
     """Serve a remote PATH (default: /) over WebDAV for local mounting."""
     obj = ctx.obj
     if not obj["hostname"]:
-        raise click.UsageError("HOSTNAME is required: rpcclient HOSTNAME webdav [--mount]")
+        raise typer.BadParameter("required: rpcclient HOSTNAME webdav [--mount]", param_hint="HOSTNAME")
     _serve_webdav(
         obj["manager"],
         obj["hostname"],
@@ -208,26 +222,17 @@ def webdav(ctx: click.Context, path: str, mount: bool, bind_host: str, bind_port
     )
 
 
-@click.command()
-@click.argument("hostname")
-@click.argument("path", required=False, default="/")
-@click.option("-p", "--port", type=click.INT, default=DEFAULT_PORT, help="TCP port to connect to")
-@click.option("-r", "--rebind-symbols", is_flag=True, help="reload all symbols upon connection")
-@click.option("-l", "--load-all-libraries", is_flag=True, help="load all libraries")
-@click.option("--mount", is_flag=True, help="mount the served path locally and reveal it in your file manager")
-@click.option("--host", "bind_host", default="127.0.0.1", help="local interface to bind")
-@click.option("--bind-port", "bind_port", type=click.INT, default=0, help="local TCP port (0 picks a free port)")
-@click.option("--readonly", is_flag=True, help="expose the path read-only")
-def rpcdav(
-    hostname: str,
-    path: str,
-    port: int,
-    rebind_symbols: bool,
-    load_all_libraries: bool,
-    mount: bool,
-    bind_host: str,
-    bind_port: int,
-    readonly: bool,
+@rpcdav.command()
+def _rpcdav(
+    hostname: HostnameArgument,
+    path: PathArgument = "/",
+    port: PortOption = DEFAULT_PORT,
+    rebind_symbols: RebindSymbolsOption = False,
+    load_all_libraries: LoadAllLibrariesOption = False,
+    mount: MountOption = False,
+    bind_host: BindHostOption = "127.0.0.1",
+    bind_port: Annotated[int, typer.Option("--bind-port", help=_BIND_PORT_HELP)] = 0,
+    readonly: ReadonlyOption = False,
 ) -> None:
     """Serve a remote HOSTNAME's PATH (default: /) over WebDAV for local mounting."""
     _serve_webdav(

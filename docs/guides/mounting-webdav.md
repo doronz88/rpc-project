@@ -52,18 +52,25 @@ it in your file manager's "connect to server" equivalent, or use any WebDAV clie
 ## Usage
 
 ```none
-Usage: rpcdav [OPTIONS] HOSTNAME [PATH]
+ Usage: rpcdav [OPTIONS] {HOSTNAME} [PATH]
 
-  Serve a remote HOSTNAME's PATH (default: /) over WebDAV for local mounting.
+ Serve a remote HOSTNAME's PATH (default: /) over WebDAV for local mounting.
 
-Options:
-  -p, --port INTEGER        TCP port to connect to
-  -r, --rebind-symbols      reload all symbols upon connection
-  -l, --load-all-libraries  load all libraries
-  --mount                   mount the served path locally and reveal it in your file manager
-  --host TEXT               local interface to bind
-  --bind-port INTEGER       local TCP port (0 picks a free port)
-  --readonly                expose the path read-only
+╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
+│ *    HOSTNAME      <str>  [required]                                                             │
+│      [PATH]        <str>  [default: /]                                                           │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --port                -p      <int>  TCP port to connect to [default: 5910]                      │
+│ --rebind-symbols      -r             reload all symbols upon connection                          │
+│ --load-all-libraries  -l             load all libraries                                          │
+│ --mount                              mount the served path locally and reveal it in your file    │
+│                                      manager                                                     │
+│ --host                        <str>  local interface to bind [default: 127.0.0.1]                │
+│ --bind-port                   <int>  local TCP port (0 picks a free port) [default: 0]           │
+│ --readonly                           expose the path read-only                                   │
+│ --help                               Show this message and exit.                                 │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
 ## From a script

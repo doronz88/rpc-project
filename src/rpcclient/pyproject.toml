@@ -37,7 +37,8 @@ classifiers = [
 dynamic = ["version"]
 dependencies = [
     "bytestruct>=0.3.0",
-    "click",
+    "click",  # only to catch pygnuutils' click.exceptions.Exit
+    "typer>=0.27.0",
     "coloredlogs",
     "IPython",
     "traitlets",
