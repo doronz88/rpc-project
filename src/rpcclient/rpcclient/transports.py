@@ -58,6 +58,19 @@ async def create_tcp(
     return await RpcBridge.connect(s)
 
 
+def download_release_asset(binary_name: str, dest: str, *, project_url: str = PROJECT_URL) -> None:
+    """Download the latest release's `binary_name` asset to `dest` and make it executable."""
+    resp = requests.get(project_url)
+    resp.raise_for_status()
+    for asset in resp.json().get("assets", []):
+        if asset.get("name") == binary_name:
+            url = asset["browser_download_url"]
+            logger.info("Downloading %s from %s", binary_name, url)
+            urllib.request.urlretrieve(url, dest)
+            os.chmod(dest, os.stat(dest).st_mode | 0o100)
+            break
+
+
 async def create_local(
     *,
     project_url: str = PROJECT_URL,
@@ -68,15 +81,7 @@ async def create_local(
     Download the latest rpcserver release asset, spawn it locally on a free port,
     and connect via TCP. Returns an `RpcBridge`.
     """
-    resp = requests.get(project_url)
-    resp.raise_for_status()
-    for asset in resp.json().get("assets", []):
-        if asset.get("name") == binary_name:
-            url = asset["browser_download_url"]
-            logger.info("Downloading %s from %s", binary_name, url)
-            urllib.request.urlretrieve(url, binary_name)
-            os.chmod(binary_name, os.stat(binary_name).st_mode | 0o100)
-            break
+    download_release_asset(binary_name, binary_name, project_url=project_url)
 
     # pick a free port
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
