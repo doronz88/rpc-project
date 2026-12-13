@@ -1,0 +1,226 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["rpcclient"]
+#
+# [tool.uv.sources]
+# rpcclient = { path = "../../rpcclient", editable = true }
+# ///
+"""Install rpcserver on a vphone-launchpad VM and make it start at boot.
+
+    vphone-install-rpcserver [VM] [--local | --binary PATH] [-p 5910] [--verify]
+
+Without a VM name it prompts for one. The server binary is the latest GitHub
+release asset, the repo's build_ios/rpcserver_ios with --local, or --binary PATH.
+"""
+
+import asyncio
+import json
+import plistlib
+import socket
+import struct
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import Annotated
+
+import typer
+
+from rpcclient.client_manager import ClientManager
+from rpcclient.core.subsystems.fs import RemotePath
+from rpcclient.transports import download_release_asset
+from rpcclient.utils import prompt_selection
+
+
+CLI = "/Applications/vphone-launchpad.app/Contents/MacOS/vphone-launchpad-cli"
+LOCAL_BUILD = Path(__file__).resolve().parents[1] / "build_ios/rpcserver_ios"
+LABEL = "com.doronz88.rpcserver"
+GUEST_DIR = "/private/var/root/rpcserver"
+GUEST_BIN = f"{GUEST_DIR}/rpcserver_ios"
+GUEST_PLIST = f"{GUEST_DIR}/{LABEL}.plist"
+DAEMON = f"/System/Library/LaunchDaemons/{LABEL}.plist"
+CACHE = "/System/Library/xpc/launchd.plist"  # launchd boots from this cache, not from the LaunchDaemons files
+BACKUP = f"{GUEST_DIR}/launchd.plist.orig"
+MNT_RDONLY, MNT_UPDATE = 0x1, 0x10000
+
+
+def cli(*args, check=True):
+    r = subprocess.run([CLI, *args], capture_output=True, text=True)
+    if r.returncode:
+        if check:
+            raise SystemExit(f"{' '.join(args)}: {r.stderr.strip()}")
+        return None
+    return json.loads(r.stdout)
+
+
+def rpc(vm, method, params=None, check=True):
+    r = cli("guest", "rpc", vm, method, *([json.dumps(params)] if params else []), check=check)
+    return r and r["result"]
+
+
+def guest_ip(vm):
+    for _ in range(20):  # DHCP can lag vphoned by a few seconds after boot
+        for a in rpc(vm, "device.network")["addresses"]:
+            name, addr = a.split()
+            if name == "en0" and addr.count(".") == 3:
+                return addr
+        time.sleep(3)
+    raise SystemExit("guest has no en0 IPv4 address")
+
+
+def wait_port(ip, port, timeout=60):
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            socket.create_connection((ip, port), 3).close()
+        except OSError:
+            time.sleep(2)
+        else:
+            return True
+    return False
+
+
+def retag_tvos(src: Path, out: Path):
+    """dyld on tvOS refuses a main executable built for platform iOS."""
+    ents = subprocess.run(
+        ["codesign", "-d", "--entitlements", "-", "--xml", src], capture_output=True, check=True
+    ).stdout
+    subprocess.run(
+        ["vtool", "-set-build-version", "tvos", "15.0", "18.0", "-replace", "-output", out, src],
+        check=True,
+        capture_output=True,
+    )
+    sign = ["codesign", "-f", "-s", "-"]
+    if ents:
+        ents_file = out.with_suffix(".ents")
+        ents_file.write_bytes(ents)
+        sign += ["--entitlements", ents_file, "--generate-entitlement-der"]
+    subprocess.run([*sign, out], check=True, capture_output=True)
+
+
+async def persist(ip, port, want, plist_bytes):
+    c = await ClientManager().create(hostname=ip, port=port)
+
+    def remote(path):
+        return RemotePath(path, client=c)
+
+    orig = await remote(CACHE).read_bytes()
+    cache = plistlib.loads(orig)
+    if cache["LaunchDaemons"].get(DAEMON) == want and await remote(DAEMON).exists():
+        print("boot daemon already in place")
+        return
+    async with c.safe_calloc(2168) as buf:
+        assert int(await c.symbols.statfs("/", buf)) == 0
+        raw = await buf.peek(2168)
+    flags, dev = struct.unpack_from("<I", raw, 64)[0], raw[1112:].split(b"\0")[0]
+    assert b"@" not in dev, f"root is a snapshot ({dev}); writes would not survive a reboot"
+    if DAEMON not in cache["LaunchDaemons"] and not await remote(BACKUP).exists():
+        await remote(BACKUP).write_bytes(orig)
+    cache["LaunchDaemons"][DAEMON] = want
+    new = plistlib.dumps(cache, sort_keys=False)
+    st = await remote(CACHE).stat()
+    if flags & MNT_RDONLY:
+        # rw->ro afterwards returns EINVAL on these guests; root is ro again after the next boot
+        async with c.safe_calloc(256) as args, c.safe_calloc(len(dev) + 1) as fspec:
+            await fspec.poke(dev + b"\0")
+            await args.poke(struct.pack("<Q", int(fspec)))
+            if int(await c.symbols.mount("apfs", "/", MNT_UPDATE, args)):
+                raise SystemExit(f"remounting / read-write failed, errno {int(await c.get_errno())}")
+    await remote(DAEMON).write_bytes(plist_bytes)
+    await remote(DAEMON).chmod(0o644)
+    tmp = remote(CACHE + ".rpcnew")
+    await tmp.write_bytes(new)
+    await tmp.chmod(st.st_mode & 0o7777)
+    await c.symbols.chown(str(tmp), st.st_uid, st.st_gid)
+    assert await tmp.read_bytes() == new
+    await tmp.rename(CACHE)
+    await c.symbols.sync()
+    print("boot daemon installed")
+
+
+app = typer.Typer(add_completion=False, pretty_exceptions_enable=False)
+
+
+@app.command()
+def main(
+    vm: Annotated[str | None, typer.Argument(help="VM name (prompted for when omitted)")] = None,
+    local: Annotated[bool, typer.Option("--local", help=f"use the local build at {LOCAL_BUILD}")] = False,
+    binary: Annotated[
+        Path | None, typer.Option("--binary", help="use this rpcserver_ios (default: latest GitHub release)")
+    ] = None,
+    port: Annotated[int, typer.Option("-p", "--port", help="TCP port rpcserver listens on")] = 5910,
+    verify: Annotated[bool, typer.Option("--verify", help="reboot the guest and check the port comes back")] = False,
+) -> None:
+    """Install rpcserver on a vphone-launchpad VM and make it start at boot."""
+    if local and binary is None:
+        binary = LOCAL_BUILD
+    vms = {v["name"]: v for v in cli("vm", "list")}
+    if vm is None:
+        vm = prompt_selection([f"{n}  ({v['state']}, {v['ios']})" for n, v in vms.items()], "Select a VM").split()[0]
+    if vm not in vms:
+        raise SystemExit(f"no such VM: {vm} (have: {', '.join(vms)})")
+    started = vms[vm]["state"] != "running"
+    if started:
+        print("starting", vm)
+        cli("vm", "start", vm, "--headless", "--wait", "--timeout", "400")
+
+    want = {
+        "Label": LABEL,
+        "ProgramArguments": [GUEST_BIN, "-p", str(port)],
+        "RunAtLoad": True,
+        "KeepAlive": True,
+        "ProcessType": "Interactive",
+    }
+    plist_bytes = plistlib.dumps(want)
+
+    with tempfile.TemporaryDirectory() as d:
+        if binary is None:
+            binary = Path(d) / "rpcserver_ios"
+            print("downloading rpcserver_ios from the latest GitHub release")
+            download_release_asset("rpcserver_ios", str(binary))
+            if not binary.is_file():
+                raise SystemExit("the latest release has no rpcserver_ios asset")
+        elif not binary.is_file():
+            raise SystemExit(f"no such file: {binary}")
+        if rpc(vm, "device.info")["model"].startswith("AppleTV"):
+            retag_tvos(binary, Path(d) / "rpcserver_tvos")
+            binary = Path(d) / "rpcserver_tvos"
+        plist = Path(d) / f"{LABEL}.plist"
+        plist.write_bytes(plist_bytes)
+
+        loaded = rpc(vm, "services.status", {"label": LABEL}, check=False)
+        if loaded and loaded.get("loaded"):
+            # a changed plist only reaches launchd through a fresh load
+            rpc(vm, "services.unload", {"paths": [loaded.get("path") or GUEST_PLIST], "force": True}, check=False)
+            rpc(vm, "services.remove", {"label": LABEL, "force": True}, check=False)
+        rpc(vm, "files.mkdir", {"path": GUEST_DIR})
+        cli("guest", "push", vm, str(binary), GUEST_BIN, "--mode", "755")
+        cli("guest", "push", vm, str(plist), GUEST_PLIST, "--mode", "644")
+        rpc(vm, "services.load", {"paths": [GUEST_PLIST]})
+
+    ip = guest_ip(vm)
+    if not wait_port(ip, port, 30):
+        raise SystemExit(f"rpcserver did not open {ip}:{port}")
+    print(f"rpcserver live on {ip}:{port}")
+    asyncio.run(persist(ip, port, want, plist_bytes))
+
+    if verify:
+        boot = rpc(vm, "device.info")["boot_session_uuid"]
+        rpc(vm, "system.reboot", {"force": True}, check=False)
+        time.sleep(25)
+        cli("vm", "wait", vm, "--timeout", "400")
+        if rpc(vm, "device.info")["boot_session_uuid"] == boot:
+            raise SystemExit("guest did not reboot")
+        ip = guest_ip(vm)
+        if not wait_port(ip, port):
+            raise SystemExit(f"after reboot {ip}:{port} is closed")
+        print(f"verified: {ip}:{port} open after reboot")
+
+    if started:
+        cli("vm", "stop", vm)
+        print("stopped", vm)
+
+
+if __name__ == "__main__":
+    app()
